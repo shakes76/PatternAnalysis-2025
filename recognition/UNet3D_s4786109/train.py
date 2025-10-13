@@ -31,7 +31,8 @@ use_bf16 = (device.type == 'cuda') and torch.cuda.is_bf16_supported()
 amp_dtype = torch.bfloat16 if use_bf16 else torch.float16
 
 from torch.amp import GradScaler, autocast
-scaler = GradScaler(enabled=(device.type == 'cuda' and amp_dtype == torch.float16))
+
+scaler = GradScaler()
 
 # ------------------- datasets & splits -------------------
 # Build one dataset for train (augment=True) and one for eval (augment=False)
@@ -88,7 +89,7 @@ def eval_epoch(model, loader):
     for images, masks in loader:
         images = images.to(device, non_blocking=True)          # (B,1,D,H,W)
         masks  = masks.to(device, non_blocking=True)           # (B,D,H,W)
-        with autocast(enabled=(device.type=='cuda'), dtype=amp_dtype):
+        with autocast(device_type=device.type, dtype=amp_dtype):
             logits = model(images)                             # (B,C,D,H,W)
             loss = criterion(logits, masks)
         total_loss += float(loss)
@@ -118,7 +119,7 @@ for epoch in range(1, EPOCHS+1):
         masks  = masks.to(device, non_blocking=True)  # (B,D,H,W)
 
         optimizer.zero_grad(set_to_none=True)
-        with autocast(enabled=(device.type=='cuda'), dtype=amp_dtype):
+        with autocast(device_type=device.type, dtype=amp_dtype):
             logits = model(images)                    # (B,C,D,H,W)
             loss = criterion(logits, masks)           # NO squeeze here
 
