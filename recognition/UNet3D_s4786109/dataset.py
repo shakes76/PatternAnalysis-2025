@@ -1,12 +1,10 @@
 import torch
-from torch.utils.data import Dataset, DataLoader
-import torch.nn.functional as F
+from torch.utils.data import Dataset
 import nibabel as nib
 import os
 import numpy as np
 import random
 import re
-import matplotlib.pyplot as plt
 import scipy.ndimage
 
 

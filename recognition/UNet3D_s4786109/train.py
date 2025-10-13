@@ -3,6 +3,7 @@ import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import DataLoader, Subset
 from tqdm import tqdm
+from torch.amp import GradScaler, autocast
 
 from dataset import MRIDataset
 from modules import UNet3D_Improved
@@ -29,8 +30,6 @@ torch.set_float32_matmul_precision('high')  # harmless on non-Ampere
 # AMP dtype choice
 use_bf16 = (device.type == 'cuda') and torch.cuda.is_bf16_supported()
 amp_dtype = torch.bfloat16 if use_bf16 else torch.float16
-
-from torch.amp import GradScaler, autocast
 
 scaler = GradScaler()
 
@@ -156,7 +155,7 @@ for epoch in range(1, EPOCHS+1):
         best_val = val_dice
         epochs_no_improve = 0
         torch.save(model.state_dict(), MODEL_SAVE_PATH)
-        print(f"  ✓ Saved new best model (Dice={best_val:.4f}) → {MODEL_SAVE_PATH}")
+        print(f" Saved new best model (Dice={best_val:.4f}) → {MODEL_SAVE_PATH}")
     else:
         epochs_no_improve += 1
         if epochs_no_improve >= PATIENCE:
