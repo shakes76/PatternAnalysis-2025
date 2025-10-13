@@ -1,16 +1,16 @@
 import os, numpy as np, torch
 import torch.nn as nn
 import torch.optim as optim
-from torch.utils.data import DataLoader, Subset, random_split
+from torch.utils.data import DataLoader, Subset
 from tqdm import tqdm
 
 from dataset import MRIDataset
 from modules import UNet3D_Improved
 
 # ------------------- config -------------------
-IMAGE_DIR = 'drive/MyDrive/semantic_MRs'
-MASK_DIR  = 'drive/MyDrive/semantic_labels_only'
-MODEL_SAVE_PATH = '/content/drive/MyDrive/3Dunet_model_earlystop.pth'
+IMAGE_DIR = os.path.join(os.path.dirname(__file__), 'data', 'semantic_MRs')
+MASK_DIR  = os.path.join(os.path.dirname(__file__), 'data', 'semantic_labels_only')
+MODEL_SAVE_PATH = os.path.join(os.path.dirname(__file__), "model", "model.pth")
 
 NUM_CLASSES = 6
 BATCH_SIZE = 2
@@ -20,7 +20,7 @@ WEIGHT_DECAY = 1e-4
 SPLIT_RATIO = [0.8, 0.1, 0.1]  # train, val, test
 PATIENCE = 5                # early stopping patience on val Dice
 GRAD_CLIP = 1.0
-EARLY_STOPPING_THRESHOLD = 0.7
+# EARLY_STOPPING_THRESHOLD = 0.7  # optional: stop if all classes exceed this Dice
 
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 torch.backends.cudnn.benchmark = True
@@ -30,7 +30,7 @@ torch.set_float32_matmul_precision('high')  # harmless on non-Ampere
 use_bf16 = (device.type == 'cuda') and torch.cuda.is_bf16_supported()
 amp_dtype = torch.bfloat16 if use_bf16 else torch.float16
 
-from torch.cuda.amp import autocast, GradScaler
+from torch.amp import GradScaler, autocast
 scaler = GradScaler(enabled=(device.type == 'cuda' and amp_dtype == torch.float16))
 
 # ------------------- datasets & splits -------------------
@@ -143,10 +143,11 @@ for epoch in range(1, EPOCHS+1):
           f"Val Dice (mean,no-bg): {val_dice:.4f}")
     print("Val Dice per class (no-bg):", np.round(val_dice_per_cls, 4))
 
-    if np.all(val_dice_per_cls >= EARLY_STOPPING_THRESHOLD):
-        print(f'Early stopping at epoch {epoch}, all classes have Dice scores ≥ {EARLY_STOPPING_THRESHOLD:.1f}')
-        torch.save(model.state_dict(), MODEL_SAVE_PATH)
-        break
+    # Optional code for early stopping if criteria is met
+    # if np.all(val_dice_per_cls >= EARLY_STOPPING_THRESHOLD):
+    #     print(f'Early stopping at epoch {epoch}, all classes have Dice scores ≥ {EARLY_STOPPING_THRESHOLD:.1f}')
+    #     torch.save(model.state_dict(), MODEL_SAVE_PATH)
+    #     break
 
     # ---- early stopping on mean (no-bg) dice
     improved = val_dice > best_val + 1e-4
