@@ -105,4 +105,4 @@ class UNet3D_Improved(nn.Module):
         d2 = self.up2(d3, e2)              # 1/2
         d1 = self.up1(d2, e1)              # 1×
 
-        return self.final_conv(d1)               # logits (B,C,D,H,W)
+        return self.final_conv(d1)  # logits (B,C,D,H,W)
