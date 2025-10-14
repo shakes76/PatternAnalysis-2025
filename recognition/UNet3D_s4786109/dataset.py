@@ -9,7 +9,7 @@ import scipy.ndimage
 
 
 def stem(name: str) -> str:
-    # strip extensions and common suffixes; customize as needed
+    # strip file name to get suffix for ease in processing
     stem = re.sub(r'\.nii(\.gz)?$', '', name)
     stem = re.sub(r'_(LFOV|SEMANTIC|LABEL|MASK)$', '', stem, flags=re.IGNORECASE)
     return stem
@@ -28,11 +28,15 @@ class MedicalImageDataset(Dataset):
         self.target_size = tuple(int(x) for x in target_size)
         self.target_spacing = tuple(float(x) for x in target_spacing)
 
+        # Getting all files from the folders
         img_files = [f for f in os.listdir(image_dir) if f.endswith('.nii.gz')]
         msk_files = [f for f in os.listdir(mask_dir) if f.endswith('.nii.gz')]
 
+        # Match stem to file
         img_map = {stem(f): f for f in img_files}
         msk_map = {stem(f): f for f in msk_files}
+
+        # Sorting and align image and mask
         self.ids = sorted(set(img_map).intersection(msk_map))
 
         assert self.ids, "No matching image/mask ID stems found."
@@ -40,6 +44,7 @@ class MedicalImageDataset(Dataset):
         self.image_files = [img_map[i] for i in self.ids]
         self.mask_files  = [msk_map[i] for i in self.ids]
 
+        # Caching for speed
         self.cache_data = {} if cache else None
 
     def __len__(self):
@@ -49,57 +54,58 @@ class MedicalImageDataset(Dataset):
         if self.cache and idx in self.cache_data:
             return self.cache_data[idx]
 
-        # --- Load & canonicalize to RAS ---
+        # Load file and canonicalize to RAS
         img_nii = nib.as_closest_canonical(
             nib.load(os.path.join(self.image_dir, self.image_files[idx])))
         msk_nii = nib.as_closest_canonical(
             nib.load(os.path.join(self.mask_dir, self.mask_files[idx])))
 
-        image = img_nii.get_fdata().astype(np.float32)       # (X,Y,Z) in RAS
+        image = img_nii.get_fdata().astype(np.float32) # (X,Y,Z) in RAS
         mask  = msk_nii.get_fdata().astype(np.float32)
 
         orig_spacing = img_nii.header.get_zooms()[:3]
 
-        # --- Resample to target spacing ---
+        # Resample to target spacing
         image, mask = self.resample_to_spacing(image, mask, orig_spacing, self.target_spacing)
 
-        # --- Clean & normalize image ---
+        # Normalize image
         image = np.nan_to_num(image, nan=0.0, posinf=0.0, neginf=0.0)
         image = self.normalize_image(image)
 
-        # --- Bring to target size via crop/pad (no extra interpolation for mask) ---
+        # Align to target size via crop/pad
         image = self.center_crop_or_pad(image, self.target_size, fill_value=0.0)
         mask  = self.center_crop_or_pad(mask,  self.target_size, fill_value=0.0)
-
-        # --- Augmentations (keep image/mask in sync) ---
+        
+        # Data augmentation
         if self.augment:
             image, mask = self.apply_augmentation(image, mask)
 
-        # --- Final typing ---
+        # Clip for positive mask
         mask = np.clip(mask, 0, None).round().astype(np.int64)
 
-        # --- To tensors with correct 3D order: (C,D,H,W) for Conv3d ---
-        # Current arrays are (H,W,D) after our crop/pad; make them (D,H,W)
-        image = np.transpose(image, (2, 0, 1))  # (D,H,W)
-        mask  = np.transpose(mask,  (2, 0, 1))  # (D,H,W)
+        # (H,W,D) -> (D,H,W) for conv3d
+        image = np.transpose(image, (2, 0, 1))
+        mask  = np.transpose(mask,  (2, 0, 1))
 
         image_tensor = torch.from_numpy(image[None, ...]).float()  # (1,D,H,W)
         mask_tensor  = torch.from_numpy(mask).long()               # (D,H,W)
 
+        # Apply any additional transform
         if self.transform:
             image_tensor, mask_tensor = self.transform(image_tensor, mask_tensor)
 
+        # Caching
         if self.cache:
-            # Optionally cast to half to save RAM: image_tensor = image_tensor.half()
             self.cache_data[idx] = (image_tensor, mask_tensor)
 
         return image_tensor, mask_tensor
 
-    # --- Normalization ---
     def normalize_image(self, image: np.ndarray) -> np.ndarray:
-        # optional robust clipping
+        """Normalize image with z-score or min-max"""
+        # optional clipping
         p1, p99 = np.percentile(image, [1, 99])
         image = np.clip(image, p1, p99)
+
         if self.normalize == "zscore":
             std = image.std()
             if std < 1e-6:
@@ -111,32 +117,33 @@ class MedicalImageDataset(Dataset):
                 return np.zeros_like(image, dtype=np.float32)
             return ((image - mn) / (mx - mn)).astype(np.float32)
 
-    # --- Spacing resample ---
     def resample_to_spacing(self, image, mask, original_spacing, target_spacing):
+        """Resize the image or mask to the target size (256, 256, 128)"""
         factors = tuple(os / ts for os, ts in zip(original_spacing, target_spacing))
         # Image: linear; Mask: nearest
         img_rs = scipy.ndimage.zoom(image, factors, order=1)
         msk_rs = scipy.ndimage.zoom(mask,  factors, order=0)
         return img_rs, msk_rs
 
-    # --- Crop/pad to target without geometric scaling ---
     def center_crop_or_pad(self, vol: np.ndarray, target_size, fill_value=0):
+        """Aligning volume to target size via center crop or pad"""
         out = np.full(target_size, fill_value, dtype=vol.dtype)
         in_sz  = np.array(vol.shape)
         tgt_sz = np.array(target_size)
         # compute start indices
         in_start  = np.maximum((in_sz - tgt_sz) // 2, 0)
         out_start = np.maximum((tgt_sz - in_sz) // 2, 0)
-        # compute copy sizes
+
         copy_sz = np.minimum(in_sz, tgt_sz)
         i0,i1,i2 = in_start
         o0,o1,o2 = out_start
         c0,c1,c2 = copy_sz
+        # Align by shifting the start indices
         out[o0:o0+c0, o1:o1+c1, o2:o2+c2] = vol[i0:i0+c0, i1:i1+c1, i2:i2+c2]
         return out
 
-    # --- Augmentations ---
     def apply_augmentation(self, image, mask):
+        """Apply random augmentations to image and mask"""
         # flips
         if random.random() < 0.5:
             axes = random.sample([0, 1, 2], k=random.randint(1, 3))
@@ -152,7 +159,7 @@ class MedicalImageDataset(Dataset):
             image = scipy.ndimage.rotate(image, angle, axes=axes, reshape=False, mode='nearest', order=1)
             mask  = scipy.ndimage.rotate(mask,  angle, axes=axes, reshape=False, mode='nearest', order=0)
 
-        # zoom (then crop/pad back to target)
+        # zoom + crop/pad back to target size
         if random.random() < 0.5:
             z = random.uniform(0.9, 1.1)
             image = scipy.ndimage.zoom(image, (z, z, z), order=1)
