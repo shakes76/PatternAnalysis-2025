@@ -1,10 +1,27 @@
-# Task Decription
+# Title Holder
 
+## Task Description
 Segment the (downsampled) Prostate 3D data set and attempt to achieve a good dice similarity coefficient score.
 
+## Algorithm & Problem
+(A paragraph)
+
+## How it work
+(A paragraph)
+
+## Figure / Visualisation
 Code usage:
+
+
+## Dependencies
 Data should be placed within data folder and named semantic_MRs / semantic_labels_only.
 Trained model will be placed within model folder and named model.pth. The direct location will be sourced when prediction was performed.
+
+Refers to requirements.txt for external libraries.
+
+Reproduciblility of the results may not be guranteed due to randomness in training. However, data splitting involves the use of seed 42.
+
+## Example input / Output / Plots
 
 Training Results
 The 3D improved U-Net model was trained for 16 epochs. 
@@ -77,3 +94,5 @@ Val Dice per class (no-bg): [0.9848 0.9221 0.9493 0.8613 0.8612]
 Test loss: 0.0511
 Test Dice per class (no-bg): [0.985  0.9269 0.9588 0.8529 0.8661]
 Test Dice (mean,no-bg): 0.9180
+
+## Preprocessing
