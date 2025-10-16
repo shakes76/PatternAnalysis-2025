@@ -4,29 +4,28 @@ import torch
 import matplotlib.pyplot as plt
 from matplotlib.colors import ListedColormap, BoundaryNorm
 from torch.utils.data import DataLoader
-from torch.cuda.amp import autocast
+from torch.amp import autocast
 
-from dataset import MRIDataset
-from modules import UNet3D_Improved
+from dataset import MedicalImageDataset as MRIDataset
+from modules import UNet3D
 
-# ---------------- paths & params ----------------
+# Config
 MODEL_PATH   = os.path.join(os.path.dirname(__file__), "model", "model.pth")
 IMAGE_DIR = os.path.join(os.path.dirname(__file__), 'data', 'semantic_MRs')
 MASK_DIR  = os.path.join(os.path.dirname(__file__), 'data', 'semantic_labels_only')
 VISUALS_DIR  = os.path.join(os.path.dirname(__file__), "predict_imgs")
 NUM_CLASSES  = 6
-BATCH_SIZE   = 1   # visualize one volume at a time (keeps code simple)
+BATCH_SIZE   = 1   # visualize one volume at a time
 TARGET_SIZE  = (256, 256, 128)
 TARGET_SP    = (1.0, 1.0, 1.0)
 
 os.makedirs(VISUALS_DIR, exist_ok=True)
 
-# ---------------- device & amp ----------------
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 use_bf16 = (device.type == 'cuda') and torch.cuda.is_bf16_supported()
 amp_dtype = torch.bfloat16 if use_bf16 else torch.float16
 
-# ---------------- dataset/loader (reuse training preprocessing!) ----------------
+# data set and data loader
 eval_ds = MRIDataset(
     image_dir=IMAGE_DIR, mask_dir=MASK_DIR,
     augment=False, normalize="minmax", cache=False,
@@ -34,13 +33,13 @@ eval_ds = MRIDataset(
 )
 eval_loader = DataLoader(eval_ds, batch_size=BATCH_SIZE, shuffle=False, num_workers=0)
 
-# ---------------- model ----------------
-model = UNet3D_Improved(in_channels=1, out_channels=NUM_CLASSES, base=32)
+# model
+model = UNet3D(in_channels=1, out_channels=NUM_CLASSES, base=32)
 state = torch.load(MODEL_PATH, map_location='cpu')
 model.load_state_dict(state)
 model.to(device).eval()
 
-# ---------------- discrete colormap for classes ----------------
+# discrete colormap for classes
 # class 0 = transparent background; pick 5 distinct colors for classes 1..5
 palette = np.array([
     [0,0,0,0],       # bg transparent
@@ -54,6 +53,7 @@ cmap = ListedColormap(palette)
 norm = BoundaryNorm(np.arange(NUM_CLASSES+1)-0.5, NUM_CLASSES)
 
 def overlay_axes(ax, img2d, lbl2d):
+    """Overlay helper (image + label, clean axes), helps color mapping to stays consistent"""
     ax.imshow(img2d, cmap='gray', origin='lower', interpolation='nearest')
     # mask background to transparent
     lbl_ma = np.ma.masked_where(lbl2d == 0, lbl2d)
@@ -61,6 +61,7 @@ def overlay_axes(ax, img2d, lbl2d):
     ax.axis('off')
 
 def save_triplanar(figpath, vol, lbl, title_prefix=""):
+    """3 orthogonal mid-slices, show Axial, Coronal, Sagittal"""
     # vol: (D,H,W) in [0,1], lbl: (D,H,W) ints
     D,H,W = vol.shape
     d,h,w = D//2, H//2, W//2
@@ -72,6 +73,7 @@ def save_triplanar(figpath, vol, lbl, title_prefix=""):
     plt.savefig(figpath, dpi=150); plt.close()
 
 def save_axial_montage(figpath, vol, lbl, num=16):
+    """Montage of axial slices"""
     D,H,W = vol.shape
     idxs = np.linspace(0, D-1, num, dtype=int)
     rows, cols = int(np.ceil(num/4)), min(4, num)
@@ -84,16 +86,15 @@ def save_axial_montage(figpath, vol, lbl, num=16):
         r,c = divmod(k, cols); axes[r,c].axis('off')
     plt.tight_layout(); plt.savefig(figpath, dpi=150); plt.close()
 
-# ---------------- inference & save visuals ----------------
+# inference and save visuals
 with torch.no_grad():
     for idx, (images, masks) in enumerate(eval_loader):
-        # images: (B,1,D,H,W) in [0,1], masks: (B,D,H,W) ints
         images = images.to(device, non_blocking=True)
-        with autocast(enabled=(device.type=='cuda'), dtype=amp_dtype):
-            logits = model(images)                 # (B,C,D,H,W)
-            pred = logits.argmax(dim=1).cpu()      # (B,D,H,W)
+        with autocast(device_type=device.type, dtype=amp_dtype):
+            logits = model(images)
+            pred = logits.argmax(dim=1).cpu()
 
-        img_np = images[0,0].cpu().numpy()         # (D,H,W) float
+        img_np = images[0,0].cpu().numpy()
         gt_np  = masks[0].cpu().numpy().astype(np.int32)
         pr_np  = pred[0].numpy().astype(np.int32)
 

@@ -4,6 +4,7 @@ import torch.nn.functional as F
 
 
 class ConvINLReLU3d(nn.Sequential):
+    """Helper block to perform 3dConvolution + InstanceNorm3d + LeakyReLU"""
     def __init__(self, in_ch, out_ch, k=3, s=1, p=1):
         super().__init__(
             nn.Conv3d(in_ch, out_ch, kernel_size=k, stride=s, padding=p, bias=False),
@@ -12,6 +13,10 @@ class ConvINLReLU3d(nn.Sequential):
         )
 
 class ResidualDoubleConv3d(nn.Module):
+    """
+    Building two sequential convolution block with residual connection. 
+    Including skip connection to add input to output for model stability.
+    """
     def __init__(self, in_ch, out_ch, stride=1):
         super().__init__()
         self.conv1 = ConvINLReLU3d(in_ch, out_ch, k=3, s=stride, p=1)
@@ -30,6 +35,7 @@ class ResidualDoubleConv3d(nn.Module):
         return F.leaky_relu(y + x, 0.01, inplace=True)
 
 def _match_spatial(x, ref):
+    """Pad or crop input tensor to match spatial size of target tensor for skip connection"""
     Dz, Dy, Dx = ref.shape[-3:]
     z, y, x_ = x.shape[-3:]
     # pad if smaller
@@ -40,6 +46,7 @@ def _match_spatial(x, ref):
     return x[..., :Dz, :Dy, :Dx]
 
 class UpBlock(nn.Module):
+    """Upsampling block: ConvTranspose3d + ResidualDoubleConv3d"""
     def __init__(self, in_ch, skip_ch, out_ch):
         super().__init__()
         self.up = nn.ConvTranspose3d(in_ch, out_ch, kernel_size=2, stride=2)
@@ -52,12 +59,11 @@ class UpBlock(nn.Module):
         return self.conv(x)
 
 
-class UNet3D_Improved(nn.Module):
+class UNet3D(nn.Module):
     """
-    3D U-Net (improved baseline):
+    3D U-Net:
       - InstanceNorm3d + LeakyReLU
       - Residual double-conv at all levels
-      - No deep supervision (single final head)
     """
     def __init__(self, in_channels=1, out_channels=6, dropout=0.0):
         super().__init__()
@@ -92,17 +98,17 @@ class UNet3D_Improved(nn.Module):
                     nn.init.zeros_(m.bias)
 
     def forward(self, x):
-        e1 = self.enc1(x)                  # 1×
-        e2 = self.enc2(self.pool(e1))      # 1/2
-        e3 = self.enc3(self.pool(e2))      # 1/4
-        e4 = self.enc4(self.pool(e3))      # 1/8
+        e1 = self.enc1(x)
+        e2 = self.enc2(self.pool(e1))
+        e3 = self.enc3(self.pool(e2))
+        e4 = self.enc4(self.pool(e3))
 
-        b  = self.bottleneck(self.pool(e4))# 1/16
+        b  = self.bottleneck(self.pool(e4))
         b  = self.drop(b)
 
-        d4 = self.up4(b,  e4)              # 1/8
-        d3 = self.up3(d4, e3)              # 1/4
-        d2 = self.up2(d3, e2)              # 1/2
-        d1 = self.up1(d2, e1)              # 1×
+        d4 = self.up4(b,  e4)
+        d3 = self.up3(d4, e3)
+        d2 = self.up2(d3, e2)
+        d1 = self.up1(d2, e1)
 
-        return self.final_conv(d1)  # logits (B,C,D,H,W)
+        return self.final_conv(d1)
