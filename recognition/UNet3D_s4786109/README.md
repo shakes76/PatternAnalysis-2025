@@ -1,7 +1,7 @@
 # Title Holder
 
 ## Task Description
-Segment the (downsampled) Prostate 3D data set and attempt to achieve a good dice similarity coefficient score.
+This repository provides a solution to segment the (downsampled) Prostate 3D data set implemented in Pytorch. The algorithm aim to pre-process dataset, train model, and predict/segment medical images with attempt to achieve a good dice similarity coefficient score. 
 
 ## Algorithm & Problem
 (A paragraph)
