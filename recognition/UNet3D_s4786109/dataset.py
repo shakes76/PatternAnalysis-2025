@@ -32,7 +32,8 @@ class MedicalImageDataset(Dataset):
         img_files = [f for f in os.listdir(image_dir) if f.endswith('.nii.gz')]
         msk_files = [f for f in os.listdir(mask_dir) if f.endswith('.nii.gz')]
 
-        # Match stem to file
+        # Match stem to file (Can be simplified if data is assumed to be consistent and slightly pre-processed)
+        # The checking here is left for generalize ensurity
         img_map = {stem(f): f for f in img_files}
         msk_map = {stem(f): f for f in msk_files}
 
@@ -44,7 +45,7 @@ class MedicalImageDataset(Dataset):
         self.image_files = [img_map[i] for i in self.ids]
         self.mask_files  = [msk_map[i] for i in self.ids]
 
-        # Caching for speed
+        # Caching for efficiency
         self.cache_data = {} if cache else None
 
     def __len__(self):
@@ -76,7 +77,6 @@ class MedicalImageDataset(Dataset):
         image = self.center_crop_or_pad(image, self.target_size, fill_value=0.0)
         mask  = self.center_crop_or_pad(mask,  self.target_size, fill_value=0.0)
         
-        # Data augmentation
         if self.augment:
             image, mask = self.apply_augmentation(image, mask)
 
@@ -90,11 +90,9 @@ class MedicalImageDataset(Dataset):
         image_tensor = torch.from_numpy(image[None, ...]).float()  # (1,D,H,W)
         mask_tensor  = torch.from_numpy(mask).long()               # (D,H,W)
 
-        # Apply any additional transform
         if self.transform:
             image_tensor, mask_tensor = self.transform(image_tensor, mask_tensor)
 
-        # Caching
         if self.cache:
             self.cache_data[idx] = (image_tensor, mask_tensor)
 
