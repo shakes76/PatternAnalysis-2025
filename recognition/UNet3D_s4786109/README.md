@@ -1,25 +1,49 @@
 # Title Holder
 
 ## Task Description
-This repository provides a solution to segment the (downsampled) Prostate 3D data set implemented in Pytorch. The algorithm aim to pre-process dataset, train model, and predict/segment medical images with attempt to achieve a good dice similarity coefficient score. 
+Magnetic Resonance Imaging (MRI) provides detailed 3D volumetric representations of human anatomy, which are essential for medical diagnosis, treatment planning, and research. However, while manual segmentation by experts is still considered the gold standard, it is time-consuming, subjective, and prone to inter-observer variability.
 
-## Algorithm & Problem
-(A paragraph)
+This repository provides a PyTorch implementation of a 3D U-Net model for semantic segmentation of MRI images. The model aims to accurately segment 3D MRI scans by assigning each voxel in an MRI volume to a specific class. This implementation helps automate the segmentation process described above. It is specifically designed for a downsampled 3D prostate dataset but can be applied to a variety of medical imaging tasks.
 
 ## How it work
-(A paragraph)
+The proposed solution is based on the 3D U-Net architecture, further improved with additional residual connections. This model extends the original U-Net by using 3D convolutional layers to capture spatial information across MRI volumes, making it highly effective for medical image segmentation tasks.
 
-## Figure / Visualisation
-Code usage:
+The model consists of two main parts:
+Encoder (Contracting Path)
+The encoder progressively reduces the spatial dimensions of the input while increasing the feature depth. It uses 3D convolutional layers, instance normalization (batch normalization was considered but discarded due to the small batch size; see the Training Process section), and nonlinear activations such as LeakyReLU, followed by 3D max-pooling for downsampling. Throughout this process, the encoder extracts hierarchical features from the MRI volumes.
+
+Decoder (Expanding Path)
+The decoder reconstructs the segmentation mask by upsampling the feature maps back to the original input resolution. Skip connections from the encoder layers are concatenated to the corresponding decoder layers, ensuring the preservation of spatial information that might otherwise be lost during downsampling.
+
+The model uses ResNet-style blocks throughout the encoder and decoder. These blocks help stabilize training and allow the network to effectively capture complex structures within the volumes, resulting in more accurate segmentation and smoother gradient flow.
+
+Training process was conducted with following
+- Hardware: NVIDIA A100 (Google Colab)
+- Optimizer: AdamW, learning rate = 1e-3
+- Epochs: 16 (no early stopping)
+- Batch size: 2 (chosen for faster training on downsampled data; instance normalization was preferred over batch normalization due to the small batch size)
+- Loss function: Cross-entropy + Dice similarity score
+- torch rudnn benchmark was used in assistance
+- Learning rate scheduler uses cosine curve to adjusts the learning rate
+
+## Visualisation
+Below are visualizations of the segmentation process by the model.
+Two types of images are produced, the first set are segmentation of a given slice from an MRI scan, this includes Axial, Coronal, and Sagittal, which are three planes of the body. The second set are segmentation of different slices for Axial, showing detailed segmentation. 
+
+![Original Image 1](./output_sample/triplanar_gt.png)
+![Prediction Image 1](./output_sample/triplanar_pred.png)
+
+![Original Image 2](./output_sample/montage_gt.png)
+![Prediction Image 2](./output_sample/montage_pred.png)
 
 
 ## Dependencies
-Data should be placed within data folder and named semantic_MRs / semantic_labels_only.
-Trained model will be placed within model folder and named model.pth. The direct location will be sourced when prediction was performed.
-
 Refers to requirements.txt for external libraries.
 
-Reproduciblility of the results may not be guranteed due to randomness in training. However, data splitting involves the use of seed 42.
+
+## Reproducibility
+Seeds were set for reproducibility.
+To reproduce the result, ensure the same data splitting, hyperparameters, and other components as specified in the training code. 
 
 ## Example input / Output / Plots
 
