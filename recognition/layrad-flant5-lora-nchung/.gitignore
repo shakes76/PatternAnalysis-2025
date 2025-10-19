@@ -1,0 +1,5 @@
+checkpoints/
+docs/
+logs/
+scripts/
+src/__pycache__/
