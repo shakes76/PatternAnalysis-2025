@@ -1,4 +1,4 @@
-# Title Holder
+# Segmenting the Prostate 3D data set with the 3D Improved UNet3D
 
 ## Task Description
 Magnetic Resonance Imaging (MRI) provides detailed 3D volumetric representations of human anatomy, which are essential for medical diagnosis, treatment planning, and research. However, while manual segmentation by experts is still considered the gold standard, it is time-consuming, subjective, and prone to inter-observer variability.
@@ -45,8 +45,34 @@ Refers to requirements.txt for external libraries.
 Seeds were set for reproducibility.
 To reproduce the result, ensure the same data splitting, hyperparameters, and other components as specified in the training code. 
 
-## Example input / Output / Plots
+Data should be placed within data folder and named semantic_MRs / semantic_labels_only.
+Trained model will be placed within model folder and named model.pth for loading/saving model weights. The direct location will be sourced when prediction was performed.
 
+Data used for this repository is sourced from https://doi.org/10.25919/45t8-p065
+
+## Example input and output
+
+### Input
+The input to the model is a batch of MRI images in NIfTI format. 
+Example format: B006_Week0_LFOV.nii.gz
+
+### Output
+The algorithm outputs a 3D segmentation mask, where each voxel is assigned a class label.
+Example output: Refers to visualization
+
+## Preprocessing
+
+### Dataset
+The first stage of pre-processing was applied to dataset. For the given MRI volumes, normalization was applied at the start for consistent distribution scale accross the dataset. Then, it is resized to a target resolution for later processing. Additionally, cropping and padding was used to further align to target scale. Finally, data augmentation will be applied specifically for training data, this increase the diversity of data, which helps prevent overfitting and increase ability of generalizing to unseen data especially for real-world not preprocessed/cleaned dataset.
+
+### Data Splitting
+The dataset was split into 
+80% traning data
+10% validation data
+10% testing data
+To ensure sufficient data for training while providing accurate validation/test result.
+
+## Results
 Training Results
 The 3D improved U-Net model was trained for 16 epochs. 
 Important information in summary was cliped as following:
@@ -119,4 +145,5 @@ Test loss: 0.0511
 Test Dice per class (no-bg): [0.985  0.9269 0.9588 0.8529 0.8661]
 Test Dice (mean,no-bg): 0.9180
 
-## Preprocessing
+In summary, a dice similarity score greater than 0.7 for each class is obtained at 6th epoch. 
+
