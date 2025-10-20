@@ -27,8 +27,10 @@ Training process was conducted with following
 - Learning rate scheduler uses cosine curve to adjusts the learning rate
 
 ## Visualisation
-Below are visualizations of the segmentation process by the model.
-Two types of images are produced, the first set are segmentation of a given slice from an MRI scan, this includes Axial, Coronal, and Sagittal, which are three planes of the body. The second set are segmentation of different slices for Axial, showing detailed segmentation. 
+Below are visualizations of the segmentation results produced by the model.
+Two types of images are shown:
+1. Triplanar segmentation - segmentation of a given MRI slice across the axial, coronal, and sagittal planes, representing three anatomical views of the body.
+2. Axial slice segmentation - segmentation results across multiple axial slices, showing detailed voxel-level predictions.
 
 ![Original Image 1](./output_sample/triplanar_gt.png)
 ![Prediction Image 1](./output_sample/triplanar_pred.png)
@@ -38,44 +40,49 @@ Two types of images are produced, the first set are segmentation of a given slic
 
 
 ## Dependencies
-Refers to requirements.txt for external libraries.
-
+Refer to requirements.txt for a list of external libraries required to run this project.
 
 ## Reproducibility
-Seeds were set for reproducibility.
-To reproduce the result, ensure the same data splitting, hyperparameters, and other components as specified in the training code. 
+Random seeds were set to ensure reproducibility.
+To reproduce the results, make sure to use the same data split, hyperparameters, and other configurations specified in the training script.
+- Data should be placed inside the data/ folder and organized as:
+    - data/semantic_MRs/
+    - data/semantic_labels_only/
+- The trained model is saved in the model/ folder as model.pth, which is also used for loading and saving model weights.
+- The model path is automatically sourced during prediction.
 
-Data should be placed within data folder and named semantic_MRs / semantic_labels_only.
-Trained model will be placed within model folder and named model.pth for loading/saving model weights. The direct location will be sourced when prediction was performed.
-
-Data used for this repository is sourced from https://doi.org/10.25919/45t8-p065
+The dataset used in this repository is publicly available at:
+(https://doi.org/10.25919/45t8-p065)
 
 ## Example input and output
 
 ### Input
-The input to the model is a batch of MRI images in NIfTI format. 
+The model accepts a batch of MRI volumes in NIfTI (.nii or .nii.gz) format.
 Example format: B006_Week0_LFOV.nii.gz
 
 ### Output
 The algorithm outputs a 3D segmentation mask, where each voxel is assigned a class label.
-Example output: Refers to visualization
+For visual examples, refer to the figures in the **Visualization** section above.
 
 ## Preprocessing
 
 ### Dataset
-The first stage of pre-processing was applied to dataset. For the given MRI volumes, normalization was applied at the start for consistent distribution scale accross the dataset. Then, it is resized to a target resolution for later processing. Additionally, cropping and padding was used to further align to target scale. Finally, data augmentation will be applied specifically for training data, this increase the diversity of data, which helps prevent overfitting and increase ability of generalizing to unseen data especially for real-world not preprocessed/cleaned dataset.
+The first stage of preprocessing was applied to the dataset. For each MRI volume, intensity normalization was performed to ensure a consistent distribution scale across the dataset. The volumes were then resized to a target resolution for later processing.
+Additionally, cropping and padding were applied to align the data to the target spatial dimensions.
+Finally, data augmentation was applied specifically to the training data. This increases data diversity, helping prevent overfitting and improving the model’s ability to generalize to unseen or less preprocessed real-world data.
 
 ### Data Splitting
-The dataset was split into 
-80% traning data
-10% validation data
-10% testing data
-To ensure sufficient data for training while providing accurate validation/test result.
+The dataset was split as follows to balance training and evaluation needs:
+- 80% traning data
+- 10% validation data
+- 10% testing data
+
+This split ensures sufficient data for training while still providing reliable validation and testing performance.
 
 ## Results
 Training Results
-The 3D improved U-Net model was trained for 16 epochs. 
-Important information in summary was cliped as following:
+The improved 3D U-Net model was trained for 16 epochs.
+A summary of key training metrics was recorded as follows (see detailed logs for exact values).
 
 Epoch 1/16: 100%|██████████| 84/84 [05:46<00:00,  4.13s/it, loss=0.4247]
 Train loss: 0.4247 | Val loss: 0.2609 | Val Dice (mean,no-bg): 0.4525
@@ -145,5 +152,20 @@ Test loss: 0.0511
 Test Dice per class (no-bg): [0.985  0.9269 0.9588 0.8529 0.8661]
 Test Dice (mean,no-bg): 0.9180
 
-In summary, a dice similarity score greater than 0.7 for each class is obtained at 6th epoch. 
+### Conclusion
+In summary, the improved 3D U-Net model achieved a Dice similarity score greater than 0.7 for each class by the 6th epoch, with further improvements observed in later epochs.
+
+## Future improvement
+To further improve the model’s performance, the following could be considered:
+
+- Fine-tune hyperparameters to improve accuracy
+- Train on a larger and more diverse dataset
+- Integrate an attention mechanism to enhance feature representation
+
+## Reference
+
+Inspiration of sturcutre and backbone code:
+https://github.com/shakes76/PatternAnalysis-2024/pull/52/files
+
+Generative AI was used for assist in coding and fixing grammar
 
