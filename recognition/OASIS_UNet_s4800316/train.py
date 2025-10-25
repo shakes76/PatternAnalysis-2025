@@ -137,3 +137,51 @@ def plot_curves(
     fig_path = os.path.join(save_dir, "training_curves.png")
     plt.savefig(fig_path)
     plt.close()
+
+def main() -> None:
+    # Data
+    train_loader, val_loader, _ = get_dataloaders(batch_size=BATCH_SIZE)
+
+    # Model
+    model = UNet(in_channels=1, out_channels=1).to(DEVICE)
+
+    # Optimizer and loss
+    optimizer = torch.optim.Adam(model.parameters(), lr=LR)
+    criterion_bce = nn.BCELoss()
+
+    # Tracking
+    best_val_dice = -1.0
+    train_losses: List[float] = []
+    val_losses: List[float] = []
+    train_dices: List[float] = []
+    val_dices: List[float] = []
+
+    # Ensure save directory exists
+    os.makedirs(os.path.dirname(SAVE_PATH), exist_ok=True)
+
+    for epoch in range(1, EPOCHS + 1):
+        train_loss, train_dice = train_one_epoch(model, train_loader, criterion_bce, optimizer)
+        val_loss, val_dice = validate(model, val_loader, criterion_bce)
+
+        train_losses.append(train_loss)
+        val_losses.append(val_loss)
+        train_dices.append(train_dice)
+        val_dices.append(val_dice)
+
+        # Save best model on improved validation Dice
+        if val_dice > best_val_dice:
+            best_val_dice = val_dice
+            torch.save(model.state_dict(), SAVE_PATH)
+
+        print(
+            f"Epoch [{epoch}/{EPOCHS}], "
+            f"Loss: {train_loss:.4f} (val {val_loss:.4f}), "
+            f"Dice: {train_dice:.4f} (val {val_dice:.4f})"
+        )
+
+    # Plot curves at the end
+    plot_curves(train_losses, val_losses, train_dices, val_dices, save_dir=os.path.dirname(SAVE_PATH))
+
+
+if __name__ == "__main__":
+    main()
