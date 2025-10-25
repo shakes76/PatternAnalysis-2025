@@ -40,3 +40,36 @@ def dice_coeff(pred: torch.Tensor, target: torch.Tensor, threshold: float = 0.5)
     union = pred_bin.sum(dim=(1, 2, 3)) + target.sum(dim=(1, 2, 3))
     dice = (2 * intersection + smooth) / (union + smooth)
     return dice.mean().item()
+
+def train_one_epoch(
+    model: nn.Module,
+    loader: DataLoader,
+    criterion_bce: nn.Module,
+    optimizer: torch.optim.Optimizer,
+) -> Tuple[float, float]:
+    model.train()
+    running_loss: float = 0.0
+    running_dice: float = 0.0
+    steps = 0
+    total = len(loader)
+
+    for i, (images, masks) in enumerate(loader, 1):
+        images = images.to(DEVICE)
+        masks = masks.to(DEVICE)
+
+        optimizer.zero_grad(set_to_none=True)
+        preds = model(images)
+        bce = criterion_bce(preds, masks)
+        loss = 0.5 * bce + 0.5 * dice_loss(preds, masks)
+        loss.backward()
+        optimizer.step()
+
+        batch_loss = loss.item()
+        batch_dice = dice_coeff(preds.detach(), masks.detach())
+        running_loss += batch_loss
+        running_dice += batch_dice
+        steps += 1
+
+        print(f"Train batch {i}/{total}: loss {batch_loss:.4f}, dice {batch_dice:.4f}")
+
+    return running_loss / max(steps, 1), running_dice / max(steps, 1)
