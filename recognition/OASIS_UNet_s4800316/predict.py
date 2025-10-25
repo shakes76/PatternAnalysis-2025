@@ -74,3 +74,75 @@ def visualize_samples(images, masks, preds, num: int = 3, save_dir: str | None =
         else:
             plt.show()
     return paths
+
+def main() -> List[str]:
+    """Run inference on the test set, report Dice stats, and return
+    paths to 3-5 side-by-side visualizations (saved images).
+
+    Returns: list of file paths to saved visualization images.
+    """
+    # Data: only need the test loader
+    _, _, test_loader = get_dataloaders(batch_size=8)
+
+    # Model
+    model = UNet(in_channels=1, out_channels=1).to(DEVICE)
+
+    if not os.path.isfile(CKPT_PATH):
+        raise FileNotFoundError(f"Checkpoint not found at {CKPT_PATH}")
+    state = torch.load(CKPT_PATH, map_location=DEVICE)
+    model.load_state_dict(state)
+    model.eval()
+
+    # Tracking per-sample dice across the entire test set
+    per_sample_dices: List[float] = []
+
+    # Collect samples for visualization
+    collected_images: List[torch.Tensor] = []
+    collected_masks: List[torch.Tensor] = []
+    collected_preds: List[torch.Tensor] = []
+
+    with torch.no_grad():
+        for images, masks in test_loader:
+            images = images.to(DEVICE)
+            masks = masks.to(DEVICE)
+            preds = model(images)
+
+            # collect per-sample dice
+            dices_batch = dice_per_sample(preds, masks, threshold=THRESHOLD).detach().cpu().tolist()
+            per_sample_dices.extend([float(d) for d in dices_batch])
+
+            # collect up to NUM_SAMPLES_TO_SHOW samples for visualization
+            remaining = max(0, NUM_SAMPLES_TO_SHOW - len(collected_images))
+            if remaining > 0:
+                take = min(remaining, images.size(0))
+                collected_images.extend([images[j].detach().cpu() for j in range(take)])
+                collected_masks.extend([masks[j].detach().cpu() for j in range(take)])
+                collected_preds.extend([preds[j].detach().cpu() for j in range(take)])
+
+    # Aggregate statistics
+    mean_dice = sum(per_sample_dices) / len(per_sample_dices)
+    over_09 = sum(1 for d in per_sample_dices if d >= 0.9)
+    under_09 = sum(1 for d in per_sample_dices if d < 0.9)
+
+    print(f"Mean Dice on Test Set: {mean_dice:.4f}")
+    print(f"Samples with Dice >= 0.90: {over_09}")
+    print(f"Samples with Dice <  0.90: {under_09}")
+
+    # Visualize 3–5 examples side-by-side and save figures
+    save_dir = os.path.join(os.path.dirname(CKPT_PATH), "predictions")
+    n = max(3, min(NUM_SAMPLES_TO_SHOW, 5))
+    images_tensor = torch.stack(collected_images[:n], dim=0)
+    masks_tensor = torch.stack(collected_masks[:n], dim=0)
+    preds_tensor = torch.stack(collected_preds[:n], dim=0)
+    saved_paths = visualize_samples(images_tensor, masks_tensor, preds_tensor, num=n, save_dir=save_dir)
+
+    # Return file paths for convenience (e.g., notebook display)
+    return saved_paths
+
+
+if __name__ == "__main__":
+    paths = main()
+    if len(paths) > 0:
+        print("Saved side-by-side predictions:")
+        for p in paths:
+            print(f" - {p}")
