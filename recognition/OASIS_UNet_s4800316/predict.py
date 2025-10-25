@@ -27,3 +27,14 @@ def dice_coeff(pred: torch.Tensor, target: torch.Tensor, threshold: float = 0.5)
     union = pred_bin.sum(dim=(1, 2, 3)) + target.sum(dim=(1, 2, 3))
     dice = (2 * intersection + smooth) / (union + smooth)
     return dice.mean().item()
+
+@torch.no_grad()
+def dice_per_sample(pred: torch.Tensor, target: torch.Tensor, threshold: float = 0.5) -> torch.Tensor:
+    """Per-sample Dice scores as a 1D tensor of length batch_size."""
+    pred_bin = (pred >= threshold).float()
+    target = target.float()
+    smooth = 1.0
+    intersection = (pred_bin * target).sum(dim=(1, 2, 3))
+    union = pred_bin.sum(dim=(1, 2, 3)) + target.sum(dim=(1, 2, 3))
+    dice = (2 * intersection + smooth) / (union + smooth)
+    return dice
