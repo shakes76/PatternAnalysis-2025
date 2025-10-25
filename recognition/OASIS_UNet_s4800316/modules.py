@@ -18,3 +18,20 @@ class DoubleConv(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.net(x)
+
+class Down(nn.Module):
+    """Down block: DoubleConv then MaxPool.
+
+    Returns a tuple (skip, pooled) where `skip` is the feature map
+    used for the skip connection and `pooled` is passed deeper.
+    """
+
+    def __init__(self, in_channels: int, out_channels: int):
+        super().__init__()
+        self.conv = DoubleConv(in_channels, out_channels)
+        self.pool = nn.MaxPool2d(kernel_size=2, stride=2)
+
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        skip = self.conv(x)
+        pooled = self.pool(skip)
+        return skip, pooled
