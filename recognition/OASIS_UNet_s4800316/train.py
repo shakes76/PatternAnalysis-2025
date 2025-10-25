@@ -29,3 +29,14 @@ def dice_loss(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         / (pred.sum(dim=2).sum(dim=2) + target.sum(dim=2).sum(dim=2) + smooth)
     )
     return loss.mean()
+
+@torch.no_grad()
+def dice_coeff(pred: torch.Tensor, target: torch.Tensor, threshold: float = 0.5) -> float:
+    """Compute Dice coefficient on binarized predictions for monitoring."""
+    pred_bin = (pred >= threshold).float()
+    target = target.float()
+    smooth = 1.0
+    intersection = (pred_bin * target).sum(dim=(1, 2, 3))
+    union = pred_bin.sum(dim=(1, 2, 3)) + target.sum(dim=(1, 2, 3))
+    dice = (2 * intersection + smooth) / (union + smooth)
+    return dice.mean().item()
