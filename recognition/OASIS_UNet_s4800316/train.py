@@ -103,3 +103,37 @@ def validate(
         print(f"Val   batch {i}/{total}: loss {batch_loss:.4f}, dice {batch_dice:.4f}")
 
     return running_loss / max(steps, 1), running_dice / max(steps, 1)
+
+def plot_curves(
+    train_losses: List[float],
+    val_losses: List[float],
+    train_dices: List[float],
+    val_dices: List[float],
+    save_dir: str,
+) -> None:
+    os.makedirs(save_dir, exist_ok=True)
+    epochs = range(1, len(train_losses) + 1)
+
+    plt.figure(figsize=(10, 4))
+    # Loss subplot
+    plt.subplot(1, 2, 1)
+    plt.plot(epochs, train_losses, label="Train Loss")
+    plt.plot(epochs, val_losses, label="Val Loss")
+    plt.xlabel("Epoch")
+    plt.ylabel("Loss")
+    plt.title("BCE+Dice Loss")
+    plt.legend()
+
+    # Dice subplot
+    plt.subplot(1, 2, 2)
+    plt.plot(epochs, train_dices, label="Train Dice")
+    plt.plot(epochs, val_dices, label="Val Dice")
+    plt.xlabel("Epoch")
+    plt.ylabel("Dice")
+    plt.title("Dice Coefficient")
+    plt.legend()
+    plt.tight_layout()
+
+    fig_path = os.path.join(save_dir, "training_curves.png")
+    plt.savefig(fig_path)
+    plt.close()
