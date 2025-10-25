@@ -23,6 +23,12 @@ Each MRI slice was:
    
 This setup follows standard practice in medical imaging segmentation (Ronneberger et al., 2015; OASIS dataset documentation).
 
+## Model Performance
+The model acheived these results on test set.
+- Mean Dice on Test Set: 0.9883
+- Samples with Dice >= 0.90: 544
+- Samples with Dice <  0.90: 0
+
 ## Visualisations
 Below are examples of the model’s input and outputs, as well as training performance curves.
 
