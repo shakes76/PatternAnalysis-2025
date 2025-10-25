@@ -38,3 +38,39 @@ def dice_per_sample(pred: torch.Tensor, target: torch.Tensor, threshold: float =
     union = pred_bin.sum(dim=(1, 2, 3)) + target.sum(dim=(1, 2, 3))
     dice = (2 * intersection + smooth) / (union + smooth)
     return dice
+
+def visualize_samples(images, masks, preds, num: int = 3, save_dir: str | None = None) -> List[str]:
+    import numpy as np
+    paths: List[str] = []
+    n = min(num, images.size(0))
+    if save_dir is not None:
+        os.makedirs(save_dir, exist_ok=True)
+
+    for i in range(n):
+        img = images[i, 0].detach().cpu().numpy()
+        msk = masks[i, 0].detach().cpu().numpy()
+        prd = preds[i, 0].detach().cpu().numpy()
+
+        fig, axs = plt.subplots(1, 3, figsize=(12, 4))
+        axs[0].imshow(img, cmap="gray")
+        axs[0].set_title("Original Input")
+        axs[0].axis("off")
+
+        axs[1].imshow(msk, cmap="gray")
+        axs[1].set_title("Ground Truth Mask")
+        axs[1].axis("off")
+
+        axs[2].imshow((prd >= THRESHOLD).astype(np.float32), cmap="gray")
+        axs[2].set_title(f"Predicted Mask (t={THRESHOLD})")
+        axs[2].axis("off")
+
+        plt.tight_layout()
+
+        if save_dir is not None:
+            out_path = os.path.join(save_dir, f"prediction_{i+1}.png")
+            fig.savefig(out_path, dpi=150, bbox_inches="tight")
+            paths.append(out_path)
+            plt.close(fig)
+        else:
+            plt.show()
+    return paths
