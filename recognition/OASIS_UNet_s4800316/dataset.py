@@ -10,7 +10,7 @@ import torchvision.transforms.functional as TF
 from torchvision.transforms import InterpolationMode
 
 
-IMG_SIZE: Tuple[int, int] = (128, 128)
+IMG_SIZE = (128, 128)
 
 
 class OASISDataset(Dataset):
@@ -62,3 +62,22 @@ class OASISDataset(Dataset):
         msk_t = (msk_t > 0.5).float()
 
         return img_t, msk_t
+    
+def get_dataloaders(batch_size: int = 8) -> Tuple[DataLoader, DataLoader, DataLoader]:
+    base_dir = "/home/groups/comp3710/OASIS"
+    train_image_dir = os.path.join(base_dir, "keras_png_slices_train")
+    train_mask_dir = os.path.join(base_dir, "keras_png_slices_seg_train")
+    val_image_dir = os.path.join(base_dir, "keras_png_slices_validate")
+    val_mask_dir = os.path.join(base_dir, "keras_png_slices_seg_validate")
+    test_image_dir = os.path.join(base_dir, "keras_png_slices_test")
+    test_mask_dir = os.path.join(base_dir, "keras_png_slices_seg_test")
+
+    train_ds = OASISDataset(train_image_dir, train_mask_dir)
+    val_ds = OASISDataset(val_image_dir, val_mask_dir)
+    test_ds = OASISDataset(test_image_dir, test_mask_dir)
+
+    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, num_workers=4, pin_memory=True)
+    val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, num_workers=4, pin_memory=True)
+    test_loader = DataLoader(test_ds, batch_size=batch_size, shuffle=False, num_workers=4, pin_memory=True)
+
+    return train_loader, val_loader, test_loader
