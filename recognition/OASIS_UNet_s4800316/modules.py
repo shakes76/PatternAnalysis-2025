@@ -35,3 +35,26 @@ class Down(nn.Module):
         skip = self.conv(x)
         pooled = self.pool(skip)
         return skip, pooled
+
+class Up(nn.Module):
+    """Upscaling with ConvTranspose2d, concat with skip, then DoubleConv."""
+
+    def __init__(self, in_channels: int, out_channels: int):
+        super().__init__()
+        # in_channels: channels from the deeper layer
+        self.up = nn.ConvTranspose2d(in_channels, in_channels // 2, kernel_size=2, stride=2)
+        # After concat: channels = (in_channels // 2) + skip_channels
+        # For classic UNet, skip_channels == in_channels // 2
+        self.conv = DoubleConv(in_channels, out_channels)
+
+    def forward(self, x: torch.Tensor, skip: torch.Tensor) -> torch.Tensor:
+        x = self.up(x)
+        # Ensure spatial dims match (should for powers of 2 input). If not, center crop skip.
+        if x.shape[-2:] != skip.shape[-2:]:
+            # Center-crop skip to match x
+            dh = skip.shape[-2] - x.shape[-2]
+            dw = skip.shape[-1] - x.shape[-1]
+            skip = skip[:, :, dh // 2 : skip.shape[-2] - (dh - dh // 2), dw // 2 : skip.shape[-1] - (dw - dw // 2)]
+        x = torch.cat([skip, x], dim=1)
+        x = self.conv(x)
+        return x
