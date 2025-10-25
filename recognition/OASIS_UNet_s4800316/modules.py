@@ -58,3 +58,52 @@ class Up(nn.Module):
         x = torch.cat([skip, x], dim=1)
         x = self.conv(x)
         return x
+
+class UNet(nn.Module):
+    """Standard 2D UNet for binary segmentation (input/output 128x128).
+
+    Architecture:
+      - Encoder: 4 levels of DoubleConv with MaxPool between levels
+      - Bottleneck: DoubleConv with 1024 filters
+      - Decoder: 4 levels of ConvTranspose2d + concat skip + DoubleConv
+      - Final: 1x1 Conv2d followed by Sigmoid
+    """
+
+    def __init__(self, in_channels: int = 1, out_channels: int = 1):
+        super().__init__()
+        # Encoder: 4 levels Conv -> BN -> ReLU -> MaxPool
+        self.down1 = Down(in_channels, 64)
+        self.down2 = Down(64, 128)
+        self.down3 = Down(128, 256)
+        self.down4 = Down(256, 512)
+        # Bottleneck
+        self.bottleneck = DoubleConv(512, 1024)
+
+        # Decoder
+        self.up1 = Up(1024, 512)
+        self.up2 = Up(512, 256)
+        self.up3 = Up(256, 128)
+        self.up4 = Up(128, 64)
+
+        # Final classifier
+        self.outc = nn.Conv2d(64, out_channels, kernel_size=1)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # Encoder with skip connections (conv -> pool)
+        x1, p1 = self.down1(x)    # x1: 64 @128x128, p1: @64x64
+        x2, p2 = self.down2(p1)   # x2: 128 @64x64, p2: @32x32
+        x3, p3 = self.down3(p2)   # x3: 256 @32x32, p3: @16x16
+        x4, p4 = self.down4(p3)   # x4: 512 @16x16, p4: @8x8
+
+        # Bottleneck
+        x5 = self.bottleneck(p4)  # 1024 @8x8
+
+        # Decoder
+        x = self.up1(x5, x4)  # 512, 16x16
+        x = self.up2(x, x3)   # 256, 32x32
+        x = self.up3(x, x2)   # 128, 64x64
+        x = self.up4(x, x1)   # 64, 128x128
+
+        logits = self.outc(x)  # 1, 128x128
+        probs = torch.sigmoid(logits)
+        return probs
