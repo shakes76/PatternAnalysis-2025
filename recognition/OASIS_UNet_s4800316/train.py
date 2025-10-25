@@ -73,3 +73,33 @@ def train_one_epoch(
         print(f"Train batch {i}/{total}: loss {batch_loss:.4f}, dice {batch_dice:.4f}")
 
     return running_loss / max(steps, 1), running_dice / max(steps, 1)
+
+@torch.no_grad()
+def validate(
+    model: nn.Module,
+    loader: DataLoader,
+    criterion_bce: nn.Module,
+) -> Tuple[float, float]:
+    model.eval()
+    running_loss: float = 0.0
+    running_dice: float = 0.0
+    steps = 0
+    total = len(loader)
+
+    for i, (images, masks) in enumerate(loader, 1):
+        images = images.to(DEVICE)
+        masks = masks.to(DEVICE)
+
+        preds = model(images)
+        bce = criterion_bce(preds, masks)
+        loss = 0.5 * bce + 0.5 * dice_loss(preds, masks)
+
+        batch_loss = loss.item()
+        batch_dice = dice_coeff(preds, masks)
+        running_loss += batch_loss
+        running_dice += batch_dice
+        steps += 1
+
+        print(f"Val   batch {i}/{total}: loss {batch_loss:.4f}, dice {batch_dice:.4f}")
+
+    return running_loss / max(steps, 1), running_dice / max(steps, 1)
