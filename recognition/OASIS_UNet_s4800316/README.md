@@ -1,5 +1,9 @@
 # UNet for Brain MRI Segmentation (OASIS Dataset)
 
+Student ID: s4800316
+
+Name: Ryu Otsu
+
 ## Overview
 This project implements a **U-Net** convolutional neural network to perform **brain tissue segmentation** on MRI scans from the **OASIS** dataset. The goal is to automatically predict binary brain masks that separate brain tissue from the background. This task is a fundamental step in neuroimaging analysis, used for volumetric measurements, disease progression tracking, and medical diagnosis support.
 
