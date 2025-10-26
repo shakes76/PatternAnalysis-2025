@@ -13,3 +13,26 @@ The src fold has been created with required files:
 - README.MD
 
 The configs fold has been created with basic configs in `default.yaml`.
+
+Basic configuration check: `python src/train.py --config configs/default.yaml --dry-run`
+
+Except Result:
+```bash
+Path Check:
+root: .  ->  Path exists
+train_images: OASIS\keras_png_slices_train  ->  Exist
+train_masks : OASIS\keras_png_slices_seg_train  ->  Exist
+val_images  : OASIS\keras_png_slices_validate  ->  Exist
+val_masks   : OASIS\keras_png_slices_seg_validate  ->  Exist
+test_images : OASIS\keras_png_slices_test  ->  Exist
+test_masks  : OASIS\keras_png_slices_seg_test  ->  Exist
+  seed           : 44
+  device         : cuda is avaliable
+  img_size       : 256
+  in_channels    : 1
+  num_classes    : 4
+  base_channels  : 32
+  batch_size     : 4
+  lr             : 0.001
+Config all set
+```

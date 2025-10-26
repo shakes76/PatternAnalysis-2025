@@ -1,24 +1,23 @@
-seed: 42
-device: cuda
-save_dir: runs
-
-
-model:
-in_channels: 1
-num_classes: 4
-base_channels: 32
-
+seed: 44
+device: auto
 
 data:
-image_size: [256, 256]
-normalize: zscore
-train_dir: recognition\oasis-46374606\OASIS\keras_png_slices_seg_train
-val_dir: recognition\oasis-46374606\OASIS\keras_png_slices_seg_validate
-test_dir: recognition\oasis-46374606\OASIS\keras_png_slices_seg_test
+  image_size: 256
+  root: "."
+  train_images: "OASIS/keras_png_slices_train"
+  train_masks:  "OASIS/keras_png_slices_seg_train"
+  val_images:   "OASIS/keras_png_slices_validate"
+  val_masks:    "OASIS/keras_png_slices_seg_validate"
+  test_images:  "OASIS/keras_png_slices_test"
+  test_masks:   "OASIS/keras_png_slices_seg_test"
 
+model:
+  in_channels: 1
+  num_classes: 4
+  base_channels: 32
+  bilinear: true
 
-training:
-batch_size: 4
-num_workers: 2
-lr: 0.001
-epochs: 2
+train:
+  batch_size: 4
+  lr: 0.001
+  save_dir: runs
