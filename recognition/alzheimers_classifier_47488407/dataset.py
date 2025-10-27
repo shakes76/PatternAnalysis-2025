@@ -1,8 +1,10 @@
 from dataclasses import dataclass
 import json
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional, Sequence, Tuple
 
+import nibabel as nib
+import numpy as np
 import torch
 from torch.utils.data import Dataset
 
@@ -11,7 +13,13 @@ from torch.utils.data import Dataset
 class SubjectEntry:
     subject_id: str
     image_path: Path
-    label: str
+    label: int
+
+
+@dataclass
+class SliceEntry:
+    subject: SubjectEntry
+    slice_index: int
 
 
 def load_splits(path: Path) -> Dict[str, List[Dict[str, str]]]:
@@ -56,12 +64,22 @@ class AdniSlicesDataset(Dataset):
         split: str,
         transform=None,
         target_transform=None,
+        label_map: Optional[Dict[str, int]] = None,
+        slice_axis: int = 2,
+        slice_fraction: Sequence[float] = (0.2, 0.8),
     ):
         self.root = Path(root)
         self.splits_file = Path(splits_file)
         self.split = split
         self.transform = transform
         self.target_transform = target_transform
+        self.label_map = label_map or {"CN": 0, "AD": 1}
+        self.slice_axis = slice_axis
+        self.slice_fraction = tuple(slice_fraction)
+        if len(self.slice_fraction) != 2:
+            raise ValueError("slice_fraction must contain two floats (start, end).")
+        if not 0.0 <= self.slice_fraction[0] < self.slice_fraction[1] <= 1.0:
+            raise ValueError("slice_fraction bounds must satisfy 0 <= start < end <= 1.")
 
         split_mapping = load_splits(self.splits_file)
         if split not in split_mapping:
@@ -69,6 +87,8 @@ class AdniSlicesDataset(Dataset):
 
         self._raw_entries = split_mapping[split]
         self.subjects: List[SubjectEntry] = self._build_index()
+        self.slice_entries: List[SliceEntry] = self._expand_slices()
+        self._subject_cache: Dict[str, Tuple[nib.Nifti1Image, np.ndarray]] = {}
 
     def _build_index(self) -> List[SubjectEntry]:
         entries: List[SubjectEntry] = []
@@ -76,19 +96,80 @@ class AdniSlicesDataset(Dataset):
             candidate = (self.root / item["path"]).expanduser()
             if not candidate.exists():
                 raise FileNotFoundError(f"Missing volume for subject {item['id']}: {candidate}")
+            label_str = item["label"]
+            if label_str not in self.label_map:
+                raise KeyError(f"Label '{label_str}' not in label_map.")
             entries.append(
                 SubjectEntry(
                     subject_id=item["id"],
                     image_path=candidate,
-                    label=item["label"],
+                    label=self.label_map[label_str],
                 )
             )
         if not entries:
             raise RuntimeError(f"No subjects resolved for split '{self.split}'.")
         return entries
 
+    def _expand_slices(self) -> List[SliceEntry]:
+        slices: List[SliceEntry] = []
+        for subject in self.subjects:
+            _, data = self._get_volume(subject)
+            shape = data.shape
+            axis = self.slice_axis
+            if axis < 0 or axis >= len(shape):
+                raise ValueError(f"slice_axis {axis} out of range for volume shape {shape}")
+            total = shape[axis]
+            start = max(0, int(total * self.slice_fraction[0]))
+            end = min(total, int(total * self.slice_fraction[1]))
+            if start >= end:
+                raise ValueError(f"Invalid slice range computed for subject {subject.subject_id}")
+            for idx in range(start, end):
+                slices.append(SliceEntry(subject=subject, slice_index=idx))
+        if not slices:
+            raise RuntimeError(f"No slices generated for split '{self.split}'.")
+        return slices
+
     def __len__(self):
-        raise NotImplementedError("Dataset length computation not implemented yet.")
+        return len(self.slice_entries)
 
     def __getitem__(self, index):
-        raise NotImplementedError("Dataset item retrieval not implemented yet.")
+        entry = self.slice_entries[index]
+        _, volume = self._get_volume(entry.subject)
+        slice_data = self._extract_slice(volume, entry.slice_index)
+        slice_data = self._normalize(slice_data)
+        tensor = torch.from_numpy(slice_data.astype(np.float32))
+        if tensor.ndim == 2:
+            tensor = tensor.unsqueeze(0).repeat(3, 1, 1)
+        if self.transform:
+            tensor = self.transform(tensor)
+        target = entry.subject.label
+        if self.target_transform:
+            target = self.target_transform(target)
+        return tensor, target
+
+    def _get_volume(self, subject: SubjectEntry):
+        if subject.subject_id not in self._subject_cache:
+            img = nib.load(subject.image_path)
+            data = img.get_fdata().astype(np.float32)
+            self._subject_cache[subject.subject_id] = (img, data)
+        return self._subject_cache[subject.subject_id]
+
+    def _extract_slice(self, volume: np.ndarray, idx: int):
+        if self.slice_axis == 0:
+            return volume[idx, :, :]
+        if self.slice_axis == 1:
+            return volume[:, idx, :]
+        return volume[:, :, idx]
+
+    def _normalize(self, slice_data: np.ndarray):
+        mask = slice_data > 0
+        if mask.any():
+            values = slice_data[mask]
+            mean = values.mean()
+            std = values.std() + 1e-6
+            slice_data = (slice_data - mean) / std
+        else:
+            slice_data = slice_data - slice_data.mean()
+        slice_data = np.clip(slice_data, -5.0, 5.0)
+        slice_data = (slice_data + 5.0) / 10.0
+        return slice_data
