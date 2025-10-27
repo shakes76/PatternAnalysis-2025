@@ -33,9 +33,29 @@ def load_splits(path: Path) -> Dict[str, List[str]]:
 
 
 class AdniSlicesDataset(Dataset):
-    def __init__(self, *args, **kwargs):
-        self.subjects: List[SubjectEntry] = []
-        raise NotImplementedError("Dataset initialisation not implemented yet.")
+    def __init__(
+        self,
+        root: Path,
+        splits_file: Path,
+        split: str,
+        transform=None,
+        target_transform=None,
+    ):
+        self.root = Path(root)
+        self.splits_file = Path(splits_file)
+        self.split = split
+        self.transform = transform
+        self.target_transform = target_transform
+
+        split_mapping = load_splits(self.splits_file)
+        if split not in split_mapping:
+            raise ValueError(f"Unknown split '{split}'. Expected one of {list(split_mapping)}.")
+
+        self.subject_ids = split_mapping[split]
+        self.subjects: List[SubjectEntry] = self._build_index()
+
+    def _build_index(self) -> List[SubjectEntry]:
+        raise NotImplementedError("Index construction not implemented yet.")
 
     def __len__(self):
         raise NotImplementedError("Dataset length computation not implemented yet.")
