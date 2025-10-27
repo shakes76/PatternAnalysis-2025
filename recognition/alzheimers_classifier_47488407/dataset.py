@@ -1,4 +1,3 @@
-from dataclasses import dataclass
 import json
 from pathlib import Path
 from typing import Dict, List
@@ -11,10 +10,10 @@ from torch.utils.data import Dataset
 class SubjectEntry:
     subject_id: str
     image_path: Path
-    label: int
+    label: str
 
 
-def load_splits(path: Path) -> Dict[str, List[str]]:
+def load_splits(path: Path) -> Dict[str, List[Dict[str, str]]]:
     with path.open("r", encoding="utf-8") as handle:
         data = json.load(handle)
 
@@ -23,13 +22,29 @@ def load_splits(path: Path) -> Dict[str, List[str]]:
     if missing_keys:
         raise ValueError(f"Splits file missing keys: {sorted(missing_keys)}")
 
+    normalized: Dict[str, List[Dict[str, str]]] = {}
     for split_name in required_keys:
-        if not isinstance(data[split_name], list):
-            raise ValueError(f"Split '{split_name}' must be a list of subject identifiers.")
-        if not data[split_name]:
-            raise ValueError(f"Split '{split_name}' is empty; expected at least one subject.")
+        items = data[split_name]
+        if not isinstance(items, list):
+            raise ValueError(f"Split '{split_name}' must be a list.")
+        if not items:
+            raise ValueError(f"Split '{split_name}' is empty; expected at least one entry.")
 
-    return {key: list(value) for key, value in data.items() if key in required_keys}
+        processed: List[Dict[str, str]] = []
+        for item in items:
+            if not isinstance(item, dict):
+                raise ValueError("Each split entry must be an object with id, path, and label.")
+            subject_id = item.get("id") or item.get("subject_id")
+            relative_path = item.get("path") or item.get("image_path")
+            label = item.get("label")
+            if not subject_id or not relative_path or label is None:
+                raise ValueError("Each split entry requires id, path, and label.")
+            processed.append(
+                {"id": str(subject_id), "path": str(relative_path), "label": str(label)}
+            )
+        normalized[split_name] = processed
+
+    return normalized
 
 
 class AdniSlicesDataset(Dataset):
@@ -51,11 +66,25 @@ class AdniSlicesDataset(Dataset):
         if split not in split_mapping:
             raise ValueError(f"Unknown split '{split}'. Expected one of {list(split_mapping)}.")
 
-        self.subject_ids = split_mapping[split]
+        self._raw_entries = split_mapping[split]
         self.subjects: List[SubjectEntry] = self._build_index()
 
     def _build_index(self) -> List[SubjectEntry]:
-        raise NotImplementedError("Index construction not implemented yet.")
+        entries: List[SubjectEntry] = []
+        for item in self._raw_entries:
+            candidate = (self.root / item["path"]).expanduser()
+            if not candidate.exists():
+                raise FileNotFoundError(f"Missing volume for subject {item['id']}: {candidate}")
+            entries.append(
+                SubjectEntry(
+                    subject_id=item["id"],
+                    image_path=candidate,
+                    label=item["label"],
+                )
+            )
+        if not entries:
+            raise RuntimeError(f"No subjects resolved for split '{self.split}'.")
+        return entries
 
     def __len__(self):
         raise NotImplementedError("Dataset length computation not implemented yet.")
