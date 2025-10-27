@@ -1,13 +1,44 @@
+from dataclasses import dataclass
+import json
+from pathlib import Path
+from typing import Dict, List
+
 import torch
 from torch.utils.data import Dataset
 
 
+@dataclass
+class SubjectEntry:
+    subject_id: str
+    image_path: Path
+    label: int
+
+
+def load_splits(path: Path) -> Dict[str, List[str]]:
+    with path.open("r", encoding="utf-8") as handle:
+        data = json.load(handle)
+
+    required_keys = {"train", "val", "test"}
+    missing_keys = required_keys - data.keys()
+    if missing_keys:
+        raise ValueError(f"Splits file missing keys: {sorted(missing_keys)}")
+
+    for split_name in required_keys:
+        if not isinstance(data[split_name], list):
+            raise ValueError(f"Split '{split_name}' must be a list of subject identifiers.")
+        if not data[split_name]:
+            raise ValueError(f"Split '{split_name}' is empty; expected at least one subject.")
+
+    return {key: list(value) for key, value in data.items() if key in required_keys}
+
+
 class AdniSlicesDataset(Dataset):
     def __init__(self, *args, **kwargs):
-        raise NotImplementedError("Not implemented yet")
+        self.subjects: List[SubjectEntry] = []
+        raise NotImplementedError("Dataset initialisation not implemented yet.")
 
     def __len__(self):
-        raise NotImplementedError("Not implemented yet")
+        raise NotImplementedError("Dataset length computation not implemented yet.")
 
     def __getitem__(self, index):
-        raise NotImplementedError("Not implemented yet")
+        raise NotImplementedError("Dataset item retrieval not implemented yet.")
