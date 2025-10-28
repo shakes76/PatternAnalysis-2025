@@ -1,0 +1,8 @@
+*.pth
+__pycache__/
+*.out
+*.err
+.DS_Store
+recognition/ADNIProject/
+recognition/finalProject/
+recognition/README.md
