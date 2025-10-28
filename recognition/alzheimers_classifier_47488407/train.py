@@ -9,7 +9,7 @@ from torch import nn
 from torch.cuda.amp import GradScaler, autocast
 from torch.utils.tensorboard import SummaryWriter
 
-from .dataset import build_dataloaders
+from .dataset import build_dataloaders, build_transforms
 from .modules import build_model
 
 
@@ -29,6 +29,7 @@ def parse_args():
     parser.add_argument("--device", type=str, default="cuda")
     parser.add_argument("--seed", type=int, default=1337)
     parser.add_argument("--num-classes", type=int, default=2)
+    parser.add_argument("--image-size", type=int, default=224)
     return parser.parse_args()
 
 
@@ -53,12 +54,14 @@ def train(args):
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    transforms = build_transforms(args.image_size)
     dataloaders = build_dataloaders(
         data_root=Path(args.data_root),
         splits_file=Path(args.splits),
         batch_size=args.batch_size,
         num_workers=args.num_workers,
         label_map={"CN": 0, "AD": 1},
+        transforms=transforms,
     )
 
     model = build_model(model_name=args.model_name, num_classes=args.num_classes).to(device)
@@ -70,7 +73,7 @@ def train(args):
     checkpoints_dir = output_dir / "checkpoints"
     checkpoints_dir.mkdir(parents=True, exist_ok=True)
     history = []
-    best_val_acc = 0.0
+    best_val_subject_acc = 0.0
 
     for epoch in range(args.epochs):
         train_loss, train_acc = run_train_epoch(
@@ -83,62 +86,101 @@ def train(args):
             epoch=epoch,
             use_amp=args.amp and device.type == "cuda",
         )
-        val_loss, val_acc = run_eval_epoch(
+        val_loss, val_acc, val_subject = run_eval_epoch(
             model=model,
             dataloader=dataloaders["val"],
             criterion=criterion,
             device=device,
             epoch=epoch,
         )
+        val_subject_acc = val_subject["subject_accuracy"]
         scheduler.step()
         writer.add_scalar("loss/train", train_loss, epoch)
         writer.add_scalar("loss/val", val_loss, epoch)
         writer.add_scalar("acc/train", train_acc, epoch)
         writer.add_scalar("acc/val", val_acc, epoch)
+        writer.add_scalar("acc/val_subject", val_subject_acc, epoch)
         print(
             f"Epoch {epoch+1}/{args.epochs} "
             f"train_loss={train_loss:.4f} val_loss={val_loss:.4f} "
-            f"train_acc={train_acc:.4f} val_acc={val_acc:.4f}"
+            f"train_acc={train_acc:.4f} val_acc={val_acc:.4f} "
+            f"val_subject_acc={val_subject_acc:.4f}"
         )
 
         history.append(
             {
                 "epoch": epoch,
-                "train_loss": train_loss,
-                "train_acc": train_acc,
-                "val_loss": val_loss,
-                "val_acc": val_acc,
-                "lr": optimizer.param_groups[0]["lr"],
+                "train_loss": float(train_loss),
+                "train_acc": float(train_acc),
+                "val_loss": float(val_loss),
+                "val_acc": float(val_acc),
+                "val_subject_acc": float(val_subject_acc),
+                "lr": float(optimizer.param_groups[0]["lr"]),
+                "val_subject_detail": val_subject["subjects"],
             }
         )
 
-        state = {
-            "epoch": epoch,
-            "model_state": model.state_dict(),
-            "optimizer_state": optimizer.state_dict(),
-            "scheduler_state": scheduler.state_dict(),
-            "scaler_state": scaler.state_dict() if scaler.is_enabled() else None,
-            "best_val_acc": best_val_acc,
-        }
-        torch.save(state, checkpoints_dir / "last.pt")
+        if val_subject_acc > best_val_subject_acc:
+            best_val_subject_acc = val_subject_acc
+            torch.save(
+                build_checkpoint_state(
+                    model,
+                    optimizer,
+                    scheduler,
+                    scaler,
+                    epoch,
+                    best_val_subject_acc,
+                ),
+                checkpoints_dir / "best.pt",
+            )
 
-        if val_acc > best_val_acc:
-            best_val_acc = val_acc
-            torch.save(state, checkpoints_dir / "best.pt")
+        torch.save(
+            build_checkpoint_state(
+                model,
+                optimizer,
+                scheduler,
+                scaler,
+                epoch,
+                best_val_subject_acc,
+            ),
+            checkpoints_dir / "last.pt",
+        )
+
+    writer.close()
 
     history_path_json = output_dir / "metrics.json"
     history_path_csv = output_dir / "metrics.csv"
     with history_path_json.open("w", encoding="utf-8") as handle:
         json.dump(history, handle, indent=2)
     with history_path_csv.open("w", encoding="utf-8") as handle:
-        handle.write("epoch,train_loss,train_acc,val_loss,val_acc,lr\n")
+        handle.write("epoch,train_loss,train_acc,val_loss,val_acc,val_subject_acc,lr\n")
         for entry in history:
             handle.write(
                 f"{entry['epoch']},{entry['train_loss']},{entry['train_acc']},"
-                f"{entry['val_loss']},{entry['val_acc']},{entry['lr']}\n"
+                f"{entry['val_loss']},{entry['val_acc']},{entry['val_subject_acc']},"
+                f"{entry['lr']}\n"
             )
 
-    raise NotImplementedError("Final evaluation and test reporting not implemented yet.")
+    test_loss, test_acc, test_subject = run_eval_epoch(
+        model=model,
+        dataloader=dataloaders["test"],
+        criterion=criterion,
+        device=device,
+        epoch=args.epochs,
+    )
+    test_subject_acc = test_subject["subject_accuracy"]
+    test_metrics = {
+        "loss": float(test_loss),
+        "accuracy": float(test_acc),
+        "subject_accuracy": float(test_subject_acc),
+        "subjects": test_subject["subjects"],
+    }
+    with (output_dir / "test_metrics.json").open("w", encoding="utf-8") as handle:
+        json.dump(test_metrics, handle, indent=2)
+    print(
+        f"Test metrics: loss={test_loss:.4f} acc={test_acc:.4f} "
+        f"subject_acc={test_subject_acc:.4f}"
+    )
 
 
 def run_train_epoch(
@@ -195,6 +237,8 @@ def run_eval_epoch(
     total_loss = 0.0
     total_correct = 0
     total_samples = 0
+    prob_chunks = []
+    num_classes = None
 
     with torch.no_grad():
         for inputs, targets in dataloader:
@@ -208,10 +252,62 @@ def run_eval_epoch(
             total_loss += loss.item() * inputs.size(0)
             total_correct += (preds == targets).sum().item()
             total_samples += inputs.size(0)
+            probs = torch.softmax(outputs, dim=1)
+            prob_chunks.append(probs.cpu().numpy())
+            if num_classes is None:
+                num_classes = outputs.size(1)
 
     avg_loss = total_loss / max(1, total_samples)
     avg_acc = total_correct / max(1, total_samples)
-    return avg_loss, avg_acc
+    if prob_chunks:
+        probabilities = np.concatenate(prob_chunks, axis=0)
+    else:
+        probabilities = np.zeros((0, num_classes or 0), dtype=np.float32)
+    subject_acc, subject_detail = aggregate_subject_predictions(
+        dataloader.dataset,
+        probabilities,
+    )
+    return avg_loss, avg_acc, {"subject_accuracy": subject_acc, "subjects": subject_detail}
+
+
+def aggregate_subject_predictions(dataset, probabilities):
+    if len(probabilities) != len(dataset.slice_entries):
+        raise ValueError("Probability array length does not match dataset slices.")
+
+    subject_scores = {}
+    subject_labels = {}
+    for entry, probs in zip(dataset.slice_entries, probabilities):
+        subject_id = entry.subject.subject_id
+        subject_scores.setdefault(subject_id, []).append(probs)
+        subject_labels[subject_id] = entry.subject.label
+
+    subject_results = {}
+    correct = 0
+    for subject_id, scores in subject_scores.items():
+        mean_score = np.mean(scores, axis=0)
+        prediction = int(np.argmax(mean_score))
+        target = int(subject_labels[subject_id])
+        subject_results[subject_id] = {
+            "probabilities": mean_score.tolist(),
+            "prediction": prediction,
+            "target": target,
+        }
+        if prediction == target:
+            correct += 1
+
+    subject_acc = correct / max(1, len(subject_results))
+    return subject_acc, subject_results
+
+
+def build_checkpoint_state(model, optimizer, scheduler, scaler, epoch, best_val_subject_acc):
+    return {
+        "epoch": epoch,
+        "model_state": model.state_dict(),
+        "optimizer_state": optimizer.state_dict(),
+        "scheduler_state": scheduler.state_dict(),
+        "scaler_state": scaler.state_dict() if scaler.is_enabled() else None,
+        "best_val_subject_acc": best_val_subject_acc,
+    }
 
 
 def main():
