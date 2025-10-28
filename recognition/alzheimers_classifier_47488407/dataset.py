@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
+import numpy as np
 import torch
 import torchvision.transforms as T
 from torch.utils.data import DataLoader, Dataset
