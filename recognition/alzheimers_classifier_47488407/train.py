@@ -1,4 +1,5 @@
 import argparse
+import json
 import random
 from pathlib import Path
 
@@ -66,6 +67,10 @@ def train(args):
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, args.epochs))
     scaler = GradScaler(enabled=args.amp and device.type == "cuda")
     writer = SummaryWriter(log_dir=str(output_dir / "tensorboard"))
+    checkpoints_dir = output_dir / "checkpoints"
+    checkpoints_dir.mkdir(parents=True, exist_ok=True)
+    history = []
+    best_val_acc = 0.0
 
     for epoch in range(args.epochs):
         train_loss, train_acc = run_train_epoch(
@@ -96,7 +101,44 @@ def train(args):
             f"train_acc={train_acc:.4f} val_acc={val_acc:.4f}"
         )
 
-    raise NotImplementedError("Checkpointing and evaluation not implemented yet.")
+        history.append(
+            {
+                "epoch": epoch,
+                "train_loss": train_loss,
+                "train_acc": train_acc,
+                "val_loss": val_loss,
+                "val_acc": val_acc,
+                "lr": optimizer.param_groups[0]["lr"],
+            }
+        )
+
+        state = {
+            "epoch": epoch,
+            "model_state": model.state_dict(),
+            "optimizer_state": optimizer.state_dict(),
+            "scheduler_state": scheduler.state_dict(),
+            "scaler_state": scaler.state_dict() if scaler.is_enabled() else None,
+            "best_val_acc": best_val_acc,
+        }
+        torch.save(state, checkpoints_dir / "last.pt")
+
+        if val_acc > best_val_acc:
+            best_val_acc = val_acc
+            torch.save(state, checkpoints_dir / "best.pt")
+
+    history_path_json = output_dir / "metrics.json"
+    history_path_csv = output_dir / "metrics.csv"
+    with history_path_json.open("w", encoding="utf-8") as handle:
+        json.dump(history, handle, indent=2)
+    with history_path_csv.open("w", encoding="utf-8") as handle:
+        handle.write("epoch,train_loss,train_acc,val_loss,val_acc,lr\n")
+        for entry in history:
+            handle.write(
+                f"{entry['epoch']},{entry['train_loss']},{entry['train_acc']},"
+                f"{entry['val_loss']},{entry['val_acc']},{entry['lr']}\n"
+            )
+
+    raise NotImplementedError("Final evaluation and test reporting not implemented yet.")
 
 
 def run_train_epoch(
