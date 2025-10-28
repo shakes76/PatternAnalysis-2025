@@ -5,7 +5,8 @@ from pathlib import Path
 import numpy as np
 import torch
 from torch import nn
-from torch.cuda.amp import GradScaler
+from torch.cuda.amp import GradScaler, autocast
+from torch.utils.tensorboard import SummaryWriter
 
 from .dataset import build_dataloaders
 from .modules import build_model
@@ -64,9 +65,10 @@ def train(args):
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, args.epochs))
     scaler = GradScaler(enabled=args.amp and device.type == "cuda")
+    writer = SummaryWriter(log_dir=str(output_dir / "tensorboard"))
 
     for epoch in range(args.epochs):
-        run_train_epoch(
+        train_loss, train_acc = run_train_epoch(
             model=model,
             dataloader=dataloaders["train"],
             criterion=criterion,
@@ -76,7 +78,7 @@ def train(args):
             epoch=epoch,
             use_amp=args.amp and device.type == "cuda",
         )
-        run_eval_epoch(
+        val_loss, val_acc = run_eval_epoch(
             model=model,
             dataloader=dataloaders["val"],
             criterion=criterion,
@@ -84,16 +86,90 @@ def train(args):
             epoch=epoch,
         )
         scheduler.step()
+        writer.add_scalar("loss/train", train_loss, epoch)
+        writer.add_scalar("loss/val", val_loss, epoch)
+        writer.add_scalar("acc/train", train_acc, epoch)
+        writer.add_scalar("acc/val", val_acc, epoch)
+        print(
+            f"Epoch {epoch+1}/{args.epochs} "
+            f"train_loss={train_loss:.4f} val_loss={val_loss:.4f} "
+            f"train_acc={train_acc:.4f} val_acc={val_acc:.4f}"
+        )
 
-    raise NotImplementedError("Training routines not implemented yet.")
+    raise NotImplementedError("Checkpointing and evaluation not implemented yet.")
 
 
-def run_train_epoch(**kwargs):
-    raise NotImplementedError
+def run_train_epoch(
+    model,
+    dataloader,
+    criterion,
+    optimizer,
+    scaler,
+    device,
+    epoch,
+    use_amp,
+):
+    model.train()
+    total_loss = 0.0
+    total_correct = 0
+    total_samples = 0
+
+    for inputs, targets in dataloader:
+        inputs = inputs.to(device, non_blocking=True)
+        targets = targets.to(device, non_blocking=True)
+
+        optimizer.zero_grad(set_to_none=True)
+
+        with autocast(enabled=use_amp):
+            outputs = model(inputs)
+            loss = criterion(outputs, targets)
+
+        if use_amp:
+            scaler.scale(loss).backward()
+            scaler.step(optimizer)
+            scaler.update()
+        else:
+            loss.backward()
+            optimizer.step()
+
+        preds = outputs.argmax(dim=1)
+        total_loss += loss.item() * inputs.size(0)
+        total_correct += (preds == targets).sum().item()
+        total_samples += inputs.size(0)
+
+    avg_loss = total_loss / max(1, total_samples)
+    avg_acc = total_correct / max(1, total_samples)
+    return avg_loss, avg_acc
 
 
-def run_eval_epoch(**kwargs):
-    raise NotImplementedError
+def run_eval_epoch(
+    model,
+    dataloader,
+    criterion,
+    device,
+    epoch,
+):
+    model.eval()
+    total_loss = 0.0
+    total_correct = 0
+    total_samples = 0
+
+    with torch.no_grad():
+        for inputs, targets in dataloader:
+            inputs = inputs.to(device, non_blocking=True)
+            targets = targets.to(device, non_blocking=True)
+
+            outputs = model(inputs)
+            loss = criterion(outputs, targets)
+
+            preds = outputs.argmax(dim=1)
+            total_loss += loss.item() * inputs.size(0)
+            total_correct += (preds == targets).sum().item()
+            total_samples += inputs.size(0)
+
+    avg_loss = total_loss / max(1, total_samples)
+    avg_acc = total_correct / max(1, total_samples)
+    return avg_loss, avg_acc
 
 
 def main():
