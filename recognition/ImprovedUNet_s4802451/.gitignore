@@ -1,0 +1,40 @@
+# Exclude large data files
+keras_slices_data/
+*.zip
+
+# Exclude model checkpoints
+checkpoints/
+*.pth
+*.pt
+*.h5
+*.ckpt
+
+# Exclude Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Exclude temporary files
+.DS_Store
+*.swp
+*.swo
+
+# Exclude outputs except submission files
+outputs/*
+!outputs/training_curves.png
+
+# Exclude predictions except submission files
+predictions/*
+!predictions/sample_*.png
+!predictions/evaluation_results.json
+
+# Exclude logs
+logs/
+*.log
+
+# Exclude test artifacts
+test_checkpoints/
+test_predictions/
+.pytest_cache/
+
