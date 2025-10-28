@@ -28,7 +28,8 @@ def parse_args():
     parser.add_argument("--amp", action="store_true", default=False)
     parser.add_argument("--device", type=str, default="cuda")
     parser.add_argument("--seed", type=int, default=1337)
-    parser.add_argument("--num-classes", type=int, default=2)
+    parser.add_argument("--num-classes", type=int, default=None)
+    parser.add_argument("--label-map", type=str, default="NC:0,AD:1")
     parser.add_argument("--image-size", type=int, default=224)
     return parser.parse_args()
 
@@ -48,23 +49,33 @@ def resolve_device(preference):
     return torch.device("cpu")
 
 
+def parse_label_map(spec: str):
+    mapping = {}
+    for pair in spec.split(","):
+        key, value = pair.split(":")
+        mapping[key.strip()] = int(value)
+    return mapping
+
+
 def train(args):
     set_seed(args.seed)
     device = resolve_device(args.device)
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    label_map = parse_label_map(args.label_map)
     transforms = build_transforms(args.image_size)
     dataloaders = build_dataloaders(
         data_root=Path(args.data_root),
         splits_file=Path(args.splits),
         batch_size=args.batch_size,
         num_workers=args.num_workers,
-        label_map={"CN": 0, "AD": 1},
+        label_map=label_map,
         transforms=transforms,
     )
 
-    model = build_model(model_name=args.model_name, num_classes=args.num_classes).to(device)
+    num_classes = args.num_classes or len(label_map)
+    model = build_model(model_name=args.model_name, num_classes=num_classes).to(device)
     criterion = nn.CrossEntropyLoss()
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, args.epochs))

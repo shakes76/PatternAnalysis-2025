@@ -1,10 +1,12 @@
 import argparse
 import json
+from collections import defaultdict
 from pathlib import Path
+from typing import Dict, Optional
 
-import nibabel as nib
 import numpy as np
 import torch
+from torchvision.io import read_image
 
 from .dataset import build_transforms
 from .modules import build_model
@@ -16,9 +18,8 @@ def parse_args():
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--device", type=str, default="cuda")
     parser.add_argument("--image-size", type=int, default=224)
-    parser.add_argument("--slice-axis", type=int, default=2)
-    parser.add_argument("--slice-fraction", type=float, nargs=2, default=(0.2, 0.8))
-    parser.add_argument("--label-map", type=str, default="CN:0,AD:1")
+    parser.add_argument("--label-map", type=str, default="NC:0,AD:1")
+    parser.add_argument("--assume-label", type=str, default=None)
     parser.add_argument("--save-json", type=Path, default=None)
     parser.add_argument("--model-name", type=str, default="convnext_tiny")
     return parser.parse_args()
@@ -52,22 +53,41 @@ def prepare_model(args, device, label_map):
     return model
 
 
-def extract_slices(volume, axis, start, end):
-    slices = []
-    for idx in range(start, end):
-        if axis == 0:
-            slices.append(volume[idx, :, :])
-        elif axis == 1:
-            slices.append(volume[:, idx, :])
-        else:
-            slices.append(volume[:, :, idx])
-    return slices
+def gather_subjects(root: Path, label_map: Dict[str, int], assume_label: Optional[str]):
+    subjects = defaultdict(lambda: {"paths": [], "label": None})
 
+    if root.is_file():
+        raise ValueError("input-path must be a directory containing JPEG slices.")
 
-def load_volume(path):
-    img = nib.load(str(path))
-    data = img.get_fdata().astype(np.float32)
-    return data
+    direct_images = sorted(root.glob("*.jpeg"))
+    if direct_images:
+        label = assume_label or root.name
+        if label not in label_map:
+            label = assume_label or next(iter(label_map))
+        subject_id = root.name
+        subjects[subject_id]["label"] = label
+        subjects[subject_id]["paths"].extend(direct_images)
+        return subjects
+
+    for subdir in sorted(p for p in root.iterdir() if p.is_dir()):
+        images = sorted(subdir.glob("*.jpeg"))
+        if not images:
+            continue
+        label = subdir.name if subdir.name in label_map else assume_label
+        if label is None:
+            raise ValueError(
+                f"Cannot determine label for directory '{subdir.name}'. "
+                "Provide --assume-label or ensure directory name matches label-map."
+            )
+        for img in images:
+            subject_id = img.stem.split("_")[0]
+            entry = subjects[subject_id]
+            entry["label"] = label
+            entry["paths"].append(img)
+
+    if not subjects:
+        raise RuntimeError(f"No JPEG slices found under {root}.")
+    return subjects
 
 
 def run_inference(args):
@@ -76,35 +96,31 @@ def run_inference(args):
     transforms = build_transforms(args.image_size)
     model = prepare_model(args, device, label_map)
 
-    axis = args.slice_axis
-    start_ratio, end_ratio = args.slice_fraction
+    subjects = gather_subjects(args.input_path, label_map, args.assume_label)
+    transform = transforms["val"]
+    outputs = {}
 
-    if args.input_path.is_dir():
-        outputs = {}
-        for volume_path in sorted(args.input_path.glob("*.nii*")):
-            outputs[volume_path.stem] = predict_one(
-                model,
-                volume_path,
-                transforms["val"],
-                axis,
-                start_ratio,
-                end_ratio,
-                device,
-                label_map,
-            )
-    else:
-        outputs = {
-            args.input_path.stem: predict_one(
-                model,
-                args.input_path,
-                transforms["val"],
-                axis,
-                start_ratio,
-                end_ratio,
-                device,
-                label_map,
-            )
-        }
+    for subject_id, info in subjects.items():
+        tensors = []
+        for path in info["paths"]:
+            img = read_image(str(path)).to(torch.float32) / 255.0
+            if img.shape[0] == 1:
+                img = img.repeat(3, 1, 1)
+            tensors.append(transform(img).unsqueeze(0))
+
+        if not tensors:
+            continue
+
+        batch = torch.cat(tensors, dim=0).to(device)
+        with torch.no_grad():
+            logits = model(batch)
+            probs = torch.softmax(logits, dim=1).cpu().numpy()
+
+        outputs[subject_id] = summarize_subject_probabilities(
+            probs,
+            info["label"],
+            label_map,
+        )
 
     if args.save_json:
         args.save_json.parent.mkdir(parents=True, exist_ok=True)
@@ -119,49 +135,7 @@ def run_inference(args):
         )
 
 
-def predict_one(model, volume_path, transform, axis, start_ratio, end_ratio, device, label_map):
-    volume = load_volume(volume_path)
-    total = volume.shape[axis]
-    start = max(0, int(total * start_ratio))
-    end = min(total, int(total * end_ratio))
-    if start >= end:
-        raise ValueError(f"Invalid slice bounds for volume {volume_path}: start={start}, end={end}")
-
-    slices = extract_slices(volume, axis, start, end)
-    tensors = []
-    for slc in slices:
-        slc = normalize_slice(slc)
-        tensor = torch.from_numpy(slc.astype(np.float32)).unsqueeze(0).repeat(3, 1, 1)
-        tensor = transform(tensor)
-        tensor = tensor.unsqueeze(0)
-        tensors.append(tensor)
-
-    if not tensors:
-        raise RuntimeError(f"No slices generated for {volume_path}")
-
-    batch = torch.cat(tensors, dim=0).to(device)
-    with torch.no_grad():
-        outputs = model(batch)
-        probs = torch.softmax(outputs, dim=1).cpu().numpy()
-
-    return summarize_subject_probabilities(probs, label_map)
-
-
-def normalize_slice(slice_data):
-    mask = slice_data > 0
-    if mask.any():
-        values = slice_data[mask]
-        mean = values.mean()
-        std = values.std() + 1e-6
-        slice_data = (slice_data - mean) / std
-    else:
-        slice_data = slice_data - slice_data.mean()
-    slice_data = np.clip(slice_data, -5.0, 5.0)
-    slice_data = (slice_data + 5.0) / 10.0
-    return slice_data
-
-
-def summarize_subject_probabilities(probabilities, label_map):
+def summarize_subject_probabilities(probabilities, label_name, label_map):
     mean_score = np.mean(probabilities, axis=0)
     prediction = int(np.argmax(mean_score))
     idx_to_label = {v: k for k, v in label_map.items()}
@@ -173,6 +147,7 @@ def summarize_subject_probabilities(probabilities, label_map):
         "label": label,
         "confidence": confidence,
         "slice_probabilities": probabilities.tolist(),
+        "ground_truth": label_name,
     }
 
 
