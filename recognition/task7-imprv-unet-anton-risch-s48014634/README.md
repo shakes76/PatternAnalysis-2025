@@ -77,6 +77,60 @@ test_mr, test_labels = dataset.load_images_3D(
 python3 test/load_data.py
 ```
 
+## training
+
+### running training
+
+To train the 3D UNet model on the full dataset:
+
+```bash
+python3 train.py
+```
+
+### training configuration
+
+The training script uses the following hyperparameters (configurable in `train.py`):
+
+- Model configuration:
+
+  - Input channels: 1 (single-channel MR images)
+  - Output classes: 6 (background, bladder, body, bone, rectum, prostate)
+  - Initial features: 64 (reduce to 32 if GPU memory limited)
+
+- Training hyperparameters:
+
+  - Batch size: 2 (due to 3D volume memory requirements)
+  - Learning rate: 1e-4 (Adam optimiser)
+  - Weight decay: 1e-5 (L2 regularisation)
+  - Number of epochs: 100
+  - Early stopping: 15 epochs of no improvement
+
+- Loss function: multiclass Dice Loss (handles class imbalance)
+- Optimiser: Adam with ReduceLROnPlateau scheduler
+- Scheduler: reduces learning rate by 0.5 when validation scores plateaus
+
+### how to do a quick test run
+
+For a quick test run to verify the pipeline works:
+
+1. In `train.py`, modify `NUM_EPOCHS = 100` to `NUM_EPOCHS = 3`
+2. In `train.py`, modify `INIT_FEATURES = 64` to `INIT_FEATURES = 32`
+3. Run: `python3 train.py`
+
+### outputs
+
+After training is done, you'll find:
+
+- Model checkpoint: `checkpoints/unet3d_best.pth` (best model based on validation Dice)
+- Training plots: `plots/training_curves.png` (loss and Dice score over epochs)
+- Per-class evaluation: `plots/per_class_dice.png` (Dice score for each class)
+
+### expected performance
+
+The model should (hopefully) achieve:
+
+- Minimum target: Dice coefficient >= 0.7 for all classes
+
 ## requirements
 
 - torch (for deep learning)

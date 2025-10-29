@@ -1,13 +1,15 @@
+import matplotlib.pyplot as plt
 import torch
 import torch.optim as optim
 import numpy as np
 from pathlib import Path
 
-from modules import UNet3D
+from modules import UNet3D, DiceLoss
 from dataset import Dataset
-from utils import DiceLoss
+from utils import calc_dice_score
 
 # CONFIG & HYPERPARAMS ########################################################
+
 
 print("\nsetting up training environment...")
 
@@ -119,6 +121,40 @@ print(f"loss function: DiceLoss")
 print(f"optimiser: Adam (lr={LEARNING_RATE}, weight_decay={WEIGHT_DECAY})")
 print(f"scheduler: ReduceLROnPlateau")
 
+# DATA PREPPROCESSING ##########################################################
+
+print("\npreprocessing data...")
+
+# convert numpty dumpty arrays to tensors
+train_mr_tensor = torch.FloatTensor(
+    train_mr).unsqueeze(1)  # add channel dim
+train_labels_tensor = torch.LongTensor(train_labels)
+test_mr_tensor = torch.FloatTensor(test_mr).unsqueeze(1)
+test_labels_tensor = torch.LongTensor(test_labels)
+
+# datasets
+train_dataset = torch.utils.data.TensorDataset(
+    train_mr_tensor, train_labels_tensor)
+test_dataset = torch.utils.data.TensorDataset(
+    test_mr_tensor, test_labels_tensor)
+
+# data loaders
+train_loader = torch.utils.data.DataLoader(
+    train_dataset,
+    batch_size=BATCH_SIZE,
+    shuffle=True,
+    num_workers=0  # set to 0 for debugging, increase if you want to speed up training
+)
+test_loader = torch.utils.data.DataLoader(
+    test_dataset,
+    batch_size=BATCH_SIZE,
+    shuffle=False,
+    num_workers=0
+)
+
+print(f"train batches: {len(train_loader)}")
+print(f"test batches: {len(test_loader)}")
+
 # TRAINING ####################################################################
 
 print("\ntraining...")
@@ -132,28 +168,186 @@ patience_counter = 0
 for epoch in range(NUM_EPOCHS):
     print(f"\nepoch [{epoch+1}/{NUM_EPOCHS}]")
 
+    # TRAINING PHASE
     model.train()
     epoch_loss = 0.0
+    num_batches = 0
 
+    for batch_idx, (data, target) in enumerate(train_loader):
+        data, target = data.to(device), target.to(device)
+
+        # zero gradients
+        optimiser.zero_grad()
+
+        # forward pass
+        output = model(data)
+        loss = criterion(output, target)
+
+        # backward pass
+        loss.backward()
+        optimiser.step()
+
+        epoch_loss += loss.item()
+        num_batches += 1
+
+        if batch_idx % 5 == 0:  # print every 5 batches
+            print(
+                f"  batch [{batch_idx}/{len(train_loader)}], loss: {loss.item():.4f}")
+
+    avg_train_loss = epoch_loss / num_batches
+    train_losses.append(avg_train_loss)
+
+    # VALIDATION PHASE
     model.eval()
-    with torch.no_grad():
-        pass
+    val_dice = 0.0
+    val_batches = 0
 
-    # TODO: implement training logic
+    with torch.no_grad():
+        for data, target in test_loader:
+            data, target = data.to(device), target.to(device)
+
+            # forward pass
+            output = model(data)
+
+            # calculate dice score for this batch
+            probs = torch.softmax(output, dim=1)
+            pred_labels = torch.argmax(probs, dim=1)
+
+            # simple dice calculation (can be improved)
+            batch_dice = calc_dice_score(
+                pred_labels, target, NUM_CLASSES)
+            val_dice += batch_dice
+            val_batches += 1
+
+    avg_val_dice = val_dice / val_batches
+    val_dice_scores.append(avg_val_dice)
+
+    print(f"  train loss: {avg_train_loss:.4f}, val dice: {avg_val_dice:.4f}")
+
+    # learning rate scheduling
+    scheduler.step(avg_val_dice)
+
+    # model checkpointing
+    if avg_val_dice > best_dice:
+        best_dice = avg_val_dice
+        patience_counter = 0
+        torch.save(model.state_dict(), BEST_MODEL_PATH)
+        print(f"  new best model saved! dice: {best_dice:.4f}")
+    else:
+        patience_counter += 1
+        print(f"  no improvement ({patience_counter}/{PATIENCE})")
+
+    # early stopping
+    if patience_counter >= PATIENCE:
+        print(f"\nearly stopping at epoch {epoch+1}")
+        break
 
 
 # EVALUATION ##################################################################
 
-print("\evaluating...")
+print("\nevaluating...")
 
 # load best model
 model.load_state_dict(torch.load(BEST_MODEL_PATH))
 model.eval()
 
-# TODO: evaluate
+# final evaluation on test set
+test_dice_scores = []
+class_dice_scores = [[] for _ in range(NUM_CLASSES)]
+
+with torch.no_grad():
+    for data, target in test_loader:
+        data, target = data.to(device), target.to(device)
+
+        # forward pass
+        output = model(data)
+        probs = torch.softmax(output, dim=1)
+        pred_labels = torch.argmax(probs, dim=1)
+
+        # calc dice for each sample in batch
+        for i in range(data.size(0)):
+            sample_dice = calc_dice_score(
+                pred_labels[i:i+1], target[i:i+1], NUM_CLASSES
+            )
+            test_dice_scores.append(sample_dice.item())
+
+            # calc per-class dice scores
+            for class_idx in range(NUM_CLASSES):
+                pred_class = (pred_labels[i] == class_idx).float()
+                target_class = (target[i] == class_idx).float()
+
+                intersection = torch.sum(pred_class * target_class)
+                union = torch.sum(pred_class) + torch.sum(target_class)
+
+                if union > 0:
+                    dice = (2.0 * intersection) / union
+                    class_dice_scores[class_idx].append(dice.item())
+
+# calc final metrics
+final_dice = np.mean(test_dice_scores)
+print(f"\nfinal test dice score: {final_dice:.4f}")
+
+# per-class dice scores
+class_names = ['background', 'bladder', 'body', 'bone', 'rectum', 'prostate']
+for i, class_name in enumerate(class_names):
+    if class_dice_scores[i]:
+        class_dice = np.mean(class_dice_scores[i])
+        print(f"{class_name} dice: {class_dice:.4f}")
+    else:
+        print(f"{class_name} dice: N/A (no samples)")
+
+# check if minimum requirement is met
+if final_dice >= 0.7:
+    print(f"\nSUCCESS: Dice score {final_dice:.4f} >= 0.7 requirement :)")
+else:
+    print(f"\nFAILED: Dice score {final_dice:.4f} < 0.7 requirement :(")
 
 # PLOTTING ####################################################################
 
 print("\nplotting results...")
 
-# TODO: plot
+
+# create plots directory
+plots_dir = Path("plots")
+plots_dir.mkdir(exist_ok=True)
+
+# plot training curves
+plt.figure(figsize=(12, 4))
+
+plt.subplot(1, 2, 1)
+plt.plot(train_losses)
+plt.title('training loss')
+plt.xlabel('epoch')
+plt.ylabel('loss')
+plt.grid(True)
+
+plt.subplot(1, 2, 2)
+plt.plot(val_dice_scores)
+plt.title('validation dice score')
+plt.xlabel('epoch')
+plt.ylabel('dice score')
+plt.grid(True)
+
+plt.tight_layout()
+plt.savefig(plots_dir / 'training_curves.png', dpi=300, bbox_inches='tight')
+plt.show()
+
+# plot per-class dice scores
+plt.figure(figsize=(10, 6))
+class_dice_means = [
+    np.mean(scores) if scores else 0 for scores in class_dice_scores]
+plt.bar(class_names, class_dice_means)
+plt.title('per-class dice scores')
+plt.ylabel('dice score')
+plt.xticks(rotation=45)
+plt.axhline(y=0.7, color='r', linestyle='--',
+            label='minimum requirement (0.7)')
+plt.legend()
+plt.grid(True, alpha=0.3)
+plt.tight_layout()
+plt.savefig(plots_dir / 'per_class_dice.png', dpi=300, bbox_inches='tight')
+plt.show()
+
+print(f"\ntraining completed!")
+print(f"best validation dice: {best_dice:.4f}")
+print(f"final test dice: {final_dice:.4f}")

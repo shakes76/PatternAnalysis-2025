@@ -1,31 +1,29 @@
 import torch
-from typing import List
 
 
-def calc_dice_score(pred_mask: torch.Tensor, true_mask: torch.Tensor, num_classes: int) -> List[float]:
+def calc_dice_score(pred, target, num_classes, epsilon=1e-8):
     """
-    calc dice score coefficient for each class
+    calc average dice score across all classes
 
     Args:
-        pred_mask: predicted mask (batch_size, height, width, depth)
-        true_mask: true mask (batch_size, height, width, depth)
+        pred: predicted labels (batch_size, h, w, d) - already argmax'd
+        target: ground truth labels (batch_size, h, w, d)
         num_classes: number of classes
+        epsilon: small value to avoid division by zero
 
     Returns:
-        dice_scores: list of dice scores for each class
+        average dice score across all classes
     """
     dice_scores = []
-    pred_classes = torch.argmax(pred_mask, dim=1)
+
     for class_idx in range(num_classes):
-        pred_binary = (pred_classes == class_idx).float()
-        true_binary = (true_mask == class_idx).float()
-        intersection = torch.sum(pred_binary * true_binary)
-        union = torch.sum(pred_binary) + torch.sum(true_binary)
-        if union > 0:
-            dice = (2.0 * intersection) / (union + 1e-8)
-        else:
-            dice = 1.0
+        pred_class = (pred == class_idx).float()
+        target_class = (target == class_idx).float()
 
-        dice_scores.append(dice.item())
+        intersection = torch.sum(pred_class * target_class)
+        union = torch.sum(pred_class) + torch.sum(target_class)
 
-    return dice_scores
+        dice = (2.0 * intersection + epsilon) / (union + epsilon)
+        dice_scores.append(dice)
+
+    return torch.mean(torch.stack(dice_scores))
