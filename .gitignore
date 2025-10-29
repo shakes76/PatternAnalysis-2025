@@ -1,0 +1,83 @@
+# Dataset and large files
+archive/
+siim-isic-melanoma-classification.zip.download/
+*.zip
+*.tar.gz
+*.rar
+*.7z
+
+# Model files
+*.pth
+*.pt
+*.h5
+*.pkl
+*.model
+
+# Data files
+*.csv
+*.json
+*.npy
+*.npz
+
+# Allow README images
+!**/dataset_samples.png
+!**/siamese_pairs.png
+!**/*_visualization.png
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Jupyter Notebook
+.ipynb_checkpoints
+
+# PyTorch
+*.pth
+*.pt
+
+# TensorFlow
+*.pb
+saved_model/
+
+# Logs
+*.log
+logs/
