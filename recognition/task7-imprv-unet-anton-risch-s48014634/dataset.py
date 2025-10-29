@@ -138,63 +138,6 @@ class Dataset:
                     pairs.append((info['mr_file'], info['label_file']))
         return pairs
 
-    def load_images_2D(self, case_ids: Optional[List[str]] = None, week: Optional[str] = None,
-                       normImage: bool = False, categorical: bool = False,
-                       dtype=np.float32, getAffines: bool = False, early_stop: bool = False) -> Tuple[np.ndarray, np.ndarray]:
-        """
-        load 2D MR images and labels
-
-        Args:
-            case_ids: list of case IDs to load. if None, loads all cases
-            week: specific week to load. if None, loads all weeks
-            normImage: whether to normalize images
-            categorical: whether to convert labels to categorical format
-            dtype: data type for the arrays
-            getAffines: whether to return affine matrices
-            early_stop: whether to stop loading early for testing
-
-        Returns:
-            tuple of (images, labels) or (images, labels, affines) if getAffines is True
-        """
-        if case_ids is not None and week is not None:
-            pairs = []
-            for case_id in case_ids:
-                try:
-                    mr_file, label_file = self.get_files_for_case_week(
-                        case_id, week)
-                    pairs.append((mr_file, label_file))
-                except ValueError:
-                    continue
-        elif case_ids is not None:
-            pairs = self.get_pairs_by_cases(case_ids)
-        elif week is not None:
-            pairs = self.get_pairs_by_week(week)
-        else:
-            pairs = self.get_all_pairs()
-
-        if not pairs:
-            raise ValueError(
-                "No valid image pairs found for the given criteria")
-
-        # separate MR and label files
-        mr_files = [pair[0] for pair in pairs]
-        label_files = [pair[1] for pair in pairs]
-
-        # load MR images
-        mr_images = self.load_data_2D(mr_files, normImage=normImage, categorical=False,
-                                      dtype=dtype, getAffines=getAffines, early_stop=early_stop)
-
-        # load labels
-        label_images = self.load_data_2D(label_files, normImage=False, categorical=categorical,
-                                         dtype=np.uint8 if categorical else dtype,
-                                         getAffines=getAffines, early_stop=early_stop)
-
-        if getAffines:
-            # images, labels, affines
-            return mr_images[0], label_images[0], mr_images[1]
-        else:
-            return mr_images, label_images
-
     def load_images_3D(self, case_ids: Optional[List[str]] = None, week: Optional[str] = None,
                        normImage: bool = False, categorical: bool = False,
                        dtype=np.float32, getAffines: bool = False, orient: bool = False,
@@ -311,63 +254,6 @@ class Dataset:
 
     # load medical image functions
 
-    @classmethod
-    def load_data_2D(cls, imageNames, normImage=False, categorical=False, dtype=np.float32, getAffines=False, early_stop=False):
-        '''
-        load medical image data from names , cases list provided into a list for each
-
-        this function pre - allocates 4 D arrays for conv2d to avoid excessive memory usage
-
-        normImage : bool ( normalise the image 0.0 -1.0)
-        early_stop : stop loading pre - maturely , leaves arrays mostly empty , for quick loading and testing scripts
-        '''
-        affines = []
-
-        # get fixed size
-        num = len(imageNames)
-        first_case = nib.load(imageNames[0]).get_fdata(
-            caching='unchanged')
-        if len(first_case.shape) == 3:
-            first_case = first_case[:, :, 0]  # sometimes extra dims, remove
-
-        if categorical:
-            first_case = cls.to_channels(first_case, dtype=dtype)
-            rows, cols, channels = first_case.shape
-            images = np.zeros((num, rows, cols, channels), dtype=dtype)
-        else:
-            rows, cols = first_case.shape
-            images = np.zeros((num, rows, cols), dtype=dtype)
-
-        for i, inName in enumerate(tqdm(imageNames)):
-            niftiImage: nib.Nifti1Image = nib.load(inName)
-            inImage: np.ndarray = niftiImage.get_fdata(
-                caching='unchanged')  # read disk only
-            affine: np.ndarray = niftiImage.affine
-
-            if len(inImage.shape) == 3:
-                # sometimes extra dims in HipMRI_study data
-                inImage = inImage[:, :, 0]
-
-            inImage = inImage.astype(dtype)
-            if normImage:
-                # inImage = inImage / np.linalg.norm(inImage)
-                # inImage = 255. * inImage / inImage.max()
-                inImage = (inImage - inImage.mean()) / inImage.std()
-            if categorical:
-                inImage = cls.to_channels(inImage, dtype=dtype)
-                images[i, :, :, :] = inImage
-            else:
-                images[i, :, :] = inImage
-
-            affines.append(affine)
-            if i > 20 and early_stop:
-                break
-
-        if getAffines:
-            return images, affines
-        else:
-            return images
-
     def load_data_3D(self, imageNames, normImage=False, categorical=False, dtype=np.float32,
                      getAffines=False, orient=False, early_stop=False):
         '''
@@ -451,9 +337,14 @@ class Dataset:
             inImage = inImage[:, :, :depth]  # clip slices
             inImage = inImage.astype(dtype)
             if normImage:
-                # inImage = inImage / np.linalg.norm(inImage)
-                # inImage = 255. * inImage / inImage.max()
-                inImage = (inImage - inImage.mean()) / inImage.std()
+                # zero mean and unit variance normalisation for MR images
+                # CRITICAL for processing data sourced from different protocols and scanners
+                mean = inImage.mean()
+                std = inImage.std()
+                if std > 0:  # Avoid division by zero
+                    inImage = (inImage - mean) / std
+                else:
+                    inImage = inImage - mean
             if categorical:
                 inImage = self.to_channels(inImage, dtype=dtype)
                 # images[i, :, :, :, :] = inImage
