@@ -18,7 +18,7 @@ def parse_args():
     parser.add_argument("--data-root", type=str, required=True)
     parser.add_argument("--splits", type=str, required=True)
     parser.add_argument("--output-dir", type=str, default="outputs")
-    parser.add_argument("--model-name", type=str, default="convnext_tiny")
+    parser.add_argument("--model-name", type=str, default="convnext_small")
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--epochs", type=int, default=30)
     parser.add_argument("--lr", type=float, default=3e-4)
