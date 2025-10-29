@@ -79,6 +79,10 @@ python3 test/load_data.py
 
 ## requirements
 
+- torch (for deep learning)
+- torchvision (for image processing)
+- matplotlib (for plotting)
+- pillow (for image processing)
 - nibabel (for nifti file handling)
 - tqdm (progress bars)
 - SimpleITK (orientation correction)
