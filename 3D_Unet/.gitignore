@@ -1,0 +1,11 @@
+Labelled_weekly_MR_images_of_the_male_pelvis-Xken7gkM-/
+outputs/
+__pycache__/
+predictions/visualizations/*
+predictions/volumes/*
+predictions/evaluation_results.json
+!predictions/visualizations/comparison_000_slice_64.png
+!predictions/visualizations/comparison_026_slice_64.png
+!predictions/visualizations/comparison_032_slice_64.png
+!predictions/visualizations/multi_slice_000.png
+Readme.pdf
