@@ -1,6 +1,7 @@
 import numpy as np
 import nibabel as nib
 from tqdm import tqdm
+import SimpleITK as sitk
 
 
 def to_channels(arr: np . ndarray, dtype=np . uint8) -> np . ndarray:
@@ -56,7 +57,7 @@ def load_data_2D(imageNames, normImage=False, categorical=False, dtype=np . floa
             # inImage = 255. * inImage / inImage . max()
             inImage = (inImage - inImage . mean()) / inImage . std()
         if categorical:
-            inImage = utils.to_channels(inImage, dtype=dtype)
+            inImage = to_channels(inImage, dtype=dtype)
             images[i, :, :, :] = inImage
         else:
             images[i, :, :] = inImage
@@ -92,8 +93,21 @@ def load_data_3D(imageNames, normImage=False, categorical=False, dtype=np . floa
     num = len(imageNames)
     niftiImage = nib.load(imageNames[0])
     if orient:
-        niftiImage = im.applyOrientation(
-            niftiImage, interpolation=interp, scale=1)
+        # convert nibabel image to simpleitk for orientation
+        sitk_image = sitk.GetImageFromArray(niftiImage.get_fdata())
+        sitk_image.SetSpacing(niftiImage.header.get_zooms())
+        sitk_image.SetOrigin(niftiImage.affine[:3, 3])
+        sitk_image.SetDirection(niftiImage.affine[:3, :3].flatten())
+
+        # apply orientation (RAS+ orientation)
+        orient_filter = sitk.OrientImageFilter()
+        orient_filter.SetDesiredCoordinateOrientation(sitk.sitkRAS)
+        sitk_image = orient_filter.Execute(sitk_image)
+
+        # convert back to nibabel format
+        niftiImage = nib.Nifti1Image(sitk.GetArrayFromImage(sitk_image),
+                                     sitk_image.GetOrigin(),
+                                     sitk_image.GetSpacing())
         # testResultName = " oriented . nii . gz "
         # niftiImage . to_filename ( testResultName )
     first_case = niftiImage.get_fdata(caching=' unchanged ')
@@ -110,8 +124,21 @@ def load_data_3D(imageNames, normImage=False, categorical=False, dtype=np . floa
     for i, inName in enumerate(tqdm(imageNames)):
         niftiImage = nib.load(inName)
         if orient:
-            niftiImage = im.applyOrientation(
-                niftiImage, interpolation=interp, scale=1)
+            # convert nibabel image to simpleitk for orientation
+            sitk_image = sitk.GetImageFromArray(niftiImage.get_fdata())
+            sitk_image.SetSpacing(niftiImage.header.get_zooms())
+            sitk_image.SetOrigin(niftiImage.affine[:3, 3])
+            sitk_image.SetDirection(niftiImage.affine[:3, :3].flatten())
+
+            # apply orientation (RAS+ orientation)
+            orient_filter = sitk.OrientImageFilter()
+            orient_filter.SetDesiredCoordinateOrientation(sitk.sitkRAS)
+            sitk_image = orient_filter.Execute(sitk_image)
+
+            # convert back to nibabel format
+            niftiImage = nib.Nifti1Image(sitk.GetArrayFromImage(sitk_image),
+                                         sitk_image.GetOrigin(),
+                                         sitk_image.GetSpacing())
         # read disk only
         inImage = niftiImage . get_fdata(caching=' unchanged ')
         affine = niftiImage . affine
@@ -126,7 +153,7 @@ def load_data_3D(imageNames, normImage=False, categorical=False, dtype=np . floa
             # inImage = 255. * inImage / inImage . max ()
             inImage = (inImage - inImage . mean()) / inImage . std()
         if categorical:
-            inImage = utils.to_channels(inImage, dtype=dtype)
+            inImage = to_channels(inImage, dtype=dtype)
             # images [i ,: ,: ,: ,:] = inImage
             images[i, : inImage . shape[0], : inImage . shape[1],
                    # with pad
