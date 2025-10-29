@@ -3,6 +3,7 @@ import torch
 import torch.optim as optim
 import numpy as np
 from pathlib import Path
+from tqdm import tqdm
 
 from modules import UNet3D, DiceLoss
 from dataset import Dataset
@@ -112,8 +113,7 @@ scheduler = optim.lr_scheduler.ReduceLROnPlateau(
     optimiser,
     mode='max',  # maximise dice score
     factor=0.5,
-    patience=5,
-    verbose=True
+    patience=5
 )
 
 # print specs
@@ -173,7 +173,9 @@ for epoch in range(NUM_EPOCHS):
     epoch_loss = 0.0
     num_batches = 0
 
-    for batch_idx, (data, target) in enumerate(train_loader):
+    train_bar = tqdm(
+        train_loader, desc=f"Training Epoch {epoch+1}", leave=False)
+    for batch_idx, (data, target) in enumerate(train_bar):
         data, target = data.to(device), target.to(device)
 
         # zero gradients
@@ -190,9 +192,8 @@ for epoch in range(NUM_EPOCHS):
         epoch_loss += loss.item()
         num_batches += 1
 
-        if batch_idx % 5 == 0:  # print every 5 batches
-            print(
-                f"  batch [{batch_idx}/{len(train_loader)}], loss: {loss.item():.4f}")
+        # update progress bar with current loss
+        train_bar.set_postfix({'loss': f'{loss.item():.4f}'})
 
     avg_train_loss = epoch_loss / num_batches
     train_losses.append(avg_train_loss)
@@ -203,7 +204,9 @@ for epoch in range(NUM_EPOCHS):
     val_batches = 0
 
     with torch.no_grad():
-        for data, target in test_loader:
+        validation_bar = tqdm(
+            test_loader, desc=f"Validation Epoch {epoch+1}", leave=False)
+        for data, target in validation_bar:
             data, target = data.to(device), target.to(device)
 
             # forward pass
@@ -218,6 +221,9 @@ for epoch in range(NUM_EPOCHS):
                 pred_labels, target, NUM_CLASSES)
             val_dice += batch_dice
             val_batches += 1
+
+            # update progress bar with current dice score
+            validation_bar.set_postfix({'dice': f'{batch_dice:.4f}'})
 
     avg_val_dice = val_dice / val_batches
     val_dice_scores.append(avg_val_dice)
