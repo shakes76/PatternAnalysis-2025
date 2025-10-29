@@ -33,7 +33,7 @@ RANDOM_SEED = 420
 # model config
 IN_CHANNELS = 1  # single channel MR images
 # you can change INIT_FEATURES to 16, 32, 64, 128 depending on your GPU memory
-INIT_FEATURES = 24  # default value
+INIT_FEATURES = 20  # default value
 
 # training hyperparameters
 BATCH_SIZE = 2  # small bc 3D volume memory requirements
