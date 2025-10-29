@@ -2,9 +2,9 @@ import torch
 from typing import List
 
 
-def calculate_dice_score(pred_mask: torch.Tensor, true_mask: torch.Tensor, num_classes: int) -> List[float]:
+def calc_dice_score(pred_mask: torch.Tensor, true_mask: torch.Tensor, num_classes: int) -> List[float]:
     """
-    calculate dice score coefficient for each class
+    calc dice score coefficient for each class
 
     Args:
         pred_mask: predicted mask (batch_size, height, width, depth)
