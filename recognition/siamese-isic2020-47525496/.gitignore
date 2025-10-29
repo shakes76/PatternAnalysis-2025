@@ -1,0 +1,13 @@
+# don't commit artefacts or datasets
+*.pth
+*.pt
+*.onnx
+runs/
+outputs/
+data/
+
+*.thr.txt
+*.proto.thr.txt
+*.preds.csv
+training_log.csv
+training_curves.png
