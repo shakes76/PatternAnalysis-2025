@@ -2,10 +2,8 @@ import numpy as np
 import nibabel as nib
 from tqdm import tqdm
 import SimpleITK as sitk
-import os
-import glob
 from pathlib import Path
-from typing import List, Tuple, Optional, Dict
+from typing import List, Tuple, Optional
 
 
 class Dataset:
