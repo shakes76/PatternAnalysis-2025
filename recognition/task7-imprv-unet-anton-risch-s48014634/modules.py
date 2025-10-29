@@ -1,6 +1,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
 
 
 # set random seeds for reproducibility
@@ -154,30 +155,30 @@ class UNet3D(nn.Module):
         enc3_out = self.enc3(enc2_out)     # 64x64x32xinit_features*4
         enc4_out = self.enc4(enc3_out)     # 32x32x16xinit_features*8
 
-        # bottleneck
-        bottleneck_out = self.bottleneck(enc4_out)  # 16x16x8xinit_features*16
+        # bottleneck with gradient checkpointing
+        bottleneck_out = checkpoint(self.bottleneck, enc4_out, use_reentrant=False) # 16x16x8xinit_features*16
 
-        # decoder path with skip connections
+        # decoder path with skip connections and gradient checkpointing
         # upsample to 32x32x16xinit_features*8
         up4 = self.upconv4(bottleneck_out)
         # concatenate with encoder features
         cat4 = torch.cat([up4, enc4_out], dim=1)
-        dec4_out = self.dec4(cat4)                 # refine features
+        dec4_out = checkpoint(self.dec4, cat4, use_reentrant=False) # refine features
 
         # upsample to 64x64x32xinit_features*4
         up3 = self.upconv3(dec4_out)
         cat3 = torch.cat([up3, enc3_out], dim=1)
-        dec3_out = self.dec3(cat3)
+        dec3_out = checkpoint(self.dec3, cat3, use_reentrant=False)
 
         # upsample to 128x128x64xinit_features*2
         up2 = self.upconv2(dec3_out)
         cat2 = torch.cat([up2, enc2_out], dim=1)
-        dec2_out = self.dec2(cat2)
+        dec2_out = checkpoint(self.dec2, cat2, use_reentrant=False)
 
         # upsample to 256x256x128xinit_features
         up1 = self.upconv1(dec2_out)
         cat1 = torch.cat([up1, enc1_out], dim=1)
-        dec1_out = self.dec1(cat1)
+        dec1_out = checkpoint(self.dec1, cat1, use_reentrant=False)
 
         # output logits for each class per voxel
         # final prediction (num_classes, h, w, d)

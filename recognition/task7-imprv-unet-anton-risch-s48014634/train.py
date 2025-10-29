@@ -4,6 +4,7 @@ import torch.optim as optim
 import numpy as np
 from pathlib import Path
 from tqdm import tqdm
+import gc
 
 from modules import UNet3D, DiceLoss
 from dataset import Dataset
@@ -31,16 +32,17 @@ RANDOM_SEED = 420
 
 # model config
 IN_CHANNELS = 1  # single channel MR images
-INIT_FEATURES = 64  # you can reduce this to 32 if you run into GPU memory issues
+# you can change INIT_FEATURES to 16, 32, 64, 128 depending on your GPU memory
+INIT_FEATURES = 24  # default value
 
 # training hyperparameters
 BATCH_SIZE = 2  # small bc 3D volume memory requirements
 LEARNING_RATE = 1e-4  # consistent with UNet paper
-NUM_EPOCHS = 100
+NUM_EPOCHS = 100  # max epochs - early stopping will likely stop earlier
 WEIGHT_DECAY = 1e-5
 
 # early stopping
-PATIENCE = 15
+PATIENCE = 10  # stop if no improvement for 10 epochs (prevents overfitting on small dataset)
 MIN_DELTA = 1e-4
 
 # checkpointing
@@ -48,11 +50,39 @@ CHECKPOINT_DIR = Path("checkpoints")
 CHECKPOINT_DIR.mkdir(exist_ok=True)
 BEST_MODEL_PATH = CHECKPOINT_DIR / "unet3d_best.pth"
 
+# print training configuration
+print("\nTRAINING CONFIGURATION:")
+print("data config:")
+print(f"  input size: {INPUT_SIZE}")
+print(f"  number of classes: {NUM_CLASSES}")
+print(f"  test ratio: {TEST_RATIO}")
+print(f"model config:")
+print(f"  initial features: {INIT_FEATURES}")
+print(f"training hyperparameters:")
+print(f"  batch size: {BATCH_SIZE}")
+print(f"  learning rate: {LEARNING_RATE}")
+print(f"  weight decay: {WEIGHT_DECAY}")
+print(f"  number of epochs: {NUM_EPOCHS}")
+print(f"early stopping:")
+print(f"  patience: {PATIENCE}")
+print(f"  minimum delta: {MIN_DELTA}")
+print(f"checkpointing:")
+print(f"  checkpoint directory: {CHECKPOINT_DIR}")
+print(f"  best model path: {BEST_MODEL_PATH}")
+print(f"other:")
+print(f"  random seed: {RANDOM_SEED}")
+
 # set random seeds
 torch.manual_seed(RANDOM_SEED)
 np.random.seed(RANDOM_SEED)
 if torch.cuda.is_available():
     torch.cuda.manual_seed(RANDOM_SEED)
+    # enable memory optimisation
+    torch.backends.cudnn.benchmark = True
+    torch.backends.cudnn.deterministic = False
+    # clear any existing CUDA cache
+    torch.cuda.empty_cache()
+    gc.collect()
 
 # DATA LOADING ################################################################
 
@@ -199,6 +229,7 @@ for epoch in range(NUM_EPOCHS):
         del output, loss
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+        gc.collect()
 
     avg_train_loss = epoch_loss / num_batches
     train_losses.append(avg_train_loss)
@@ -224,7 +255,7 @@ for epoch in range(NUM_EPOCHS):
             # simple dice calculation (can be improved)
             batch_dice = calc_dice_score(
                 pred_labels, target, NUM_CLASSES)
-            val_dice += batch_dice
+            val_dice += batch_dice.item()
             val_batches += 1
 
             # update progress bar with current dice score
@@ -234,6 +265,7 @@ for epoch in range(NUM_EPOCHS):
             del output, probs, pred_labels
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
+            gc.collect()
 
     avg_val_dice = val_dice / val_batches
     val_dice_scores.append(avg_val_dice)

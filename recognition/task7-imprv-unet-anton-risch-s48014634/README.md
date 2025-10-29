@@ -1,5 +1,5 @@
 ---
-title: 3D Improved UNet for Prostate Segmentation
+title: 3D Improved UNet for HipMRI Study
 author: Anton Risch
 id: 48014634
 date: 2025-10-31

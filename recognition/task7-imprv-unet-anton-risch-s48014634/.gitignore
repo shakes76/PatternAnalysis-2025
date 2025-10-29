@@ -11,3 +11,7 @@ __pycache__/
 
 data/
 metadata/
+
+checkpoints/
+
+plots/
