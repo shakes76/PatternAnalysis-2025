@@ -42,7 +42,8 @@ NUM_EPOCHS = 100  # max epochs - early stopping will likely stop earlier
 WEIGHT_DECAY = 1e-5
 
 # early stopping
-PATIENCE = 10  # stop if no improvement for 10 epochs (prevents overfitting on small dataset)
+# stop if no improvement for 10 epochs (prevents overfitting on small dataset)
+PATIENCE = 10
 MIN_DELTA = 1e-4
 
 # checkpointing
@@ -169,21 +170,37 @@ test_dataset = torch.utils.data.TensorDataset(
     test_mr_tensor, test_labels_tensor)
 
 # data loaders
+# pin_memory speeds up GPU transfer when using CUDA
+# num_workers enables parallel data loading (set based on CPU cores)
+# persistent_workers avoids worker reinitialisation overhead
+# optimised for 10-core CPU (leaves cores for main process & system tasks)
+NUM_WORKERS = 6
+PIN_MEMORY = torch.cuda.is_available()  # only pin memory if using GPU
+
 train_loader = torch.utils.data.DataLoader(
     train_dataset,
     batch_size=BATCH_SIZE,
     shuffle=True,
-    num_workers=0  # set to 0 for debugging, increase if you want to speed up training
+    num_workers=NUM_WORKERS,
+    pin_memory=PIN_MEMORY,
+    # only use persistent workers if using multiprocessing
+    persistent_workers=NUM_WORKERS > 0,
+    prefetch_factor=2 if NUM_WORKERS > 0 else None  # prefetch batches
 )
 test_loader = torch.utils.data.DataLoader(
     test_dataset,
     batch_size=BATCH_SIZE,
     shuffle=False,
-    num_workers=0
+    num_workers=NUM_WORKERS,
+    pin_memory=PIN_MEMORY,
+    persistent_workers=NUM_WORKERS > 0,
+    prefetch_factor=2 if NUM_WORKERS > 0 else None
 )
 
 print(f"train batches: {len(train_loader)}")
 print(f"test batches: {len(test_loader)}")
+print(
+    f"data loader optimization: num_workers={NUM_WORKERS}, pin_memory={PIN_MEMORY}, persistent_workers={NUM_WORKERS > 0}")
 
 # TRAINING ####################################################################
 
@@ -206,7 +223,9 @@ for epoch in range(NUM_EPOCHS):
     train_bar = tqdm(
         train_loader, desc=f"Training Epoch {epoch+1}", leave=False)
     for batch_idx, (data, target) in enumerate(train_bar):
-        data, target = data.to(device), target.to(device)
+        # non_blocking=True allows overlap of data transfer with computation when using pin_memory
+        data, target = data.to(device, non_blocking=True), target.to(
+            device, non_blocking=True)
 
         # zero gradients
         optimiser.zero_grad()
@@ -243,7 +262,9 @@ for epoch in range(NUM_EPOCHS):
         validation_bar = tqdm(
             test_loader, desc=f"Validation Epoch {epoch+1}", leave=False)
         for data, target in validation_bar:
-            data, target = data.to(device), target.to(device)
+            # non_blocking=True allows overlap of data transfer with computation when using pin_memory
+            data, target = data.to(device, non_blocking=True), target.to(
+                device, non_blocking=True)
 
             # forward pass
             output = model(data)
@@ -305,7 +326,9 @@ class_dice_scores = [[] for _ in range(NUM_CLASSES)]
 
 with torch.no_grad():
     for data, target in test_loader:
-        data, target = data.to(device), target.to(device)
+        # non_blocking=True allows overlap of data transfer with computation when using pin_memory
+        data, target = data.to(device, non_blocking=True), target.to(
+            device, non_blocking=True)
 
         # forward pass
         output = model(data)
