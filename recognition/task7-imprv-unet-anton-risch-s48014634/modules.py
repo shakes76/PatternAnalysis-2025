@@ -1,8 +1,11 @@
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
+
 
 # set random seeds for reproducibility
 torch.manual_seed(420)
+
 
 class UNet3D(nn.Module):
     """
@@ -181,3 +184,53 @@ class UNet3D(nn.Module):
         output = self.output(dec1_out)
 
         return output
+
+
+class DiceLoss(nn.Module):
+    """
+    multiclass dice loss for medical image segmentation
+    """
+
+    def __init__(self, num_classes: int, epsilon: float = 1e-8, reduction: str = 'mean'):
+        super().__init__()
+        self.num_classes = num_classes
+        self.epsilon = epsilon
+        self.reduction = reduction
+
+    def forward(self, predictions: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+        """
+        calc dice loss between predictions and targets
+
+        Args:
+            predictions: model output logits (batch_size, num_classes, h, w, d)
+            targets: ground truth labels (batch_size, h, w, d)
+
+        Returns:
+            dice loss tensor
+        """
+        # convert logits to probabilities
+        probs = F.softmax(predictions, dim=1)
+
+        # convert targets to one hot encoding
+        targets_one_hot = F.one_hot(targets, num_classes=self.num_classes)
+        targets_one_hot = targets_one_hot.permute(0, 4, 1, 2, 3).float()
+
+        # calc dice coefficient for each class
+        dice_scores = []
+        for class_idx in range(self.num_classes):
+            pred_class = probs[:, class_idx]
+            target_class = targets_one_hot[:, class_idx]
+
+            # calc intersection and union
+            intersection = torch.sum(pred_class * target_class)
+            union = torch.sum(pred_class) + torch.sum(target_class)
+
+            # dice coefficient for this class
+            dice = (2.0 * intersection + self.epsilon) / (union + self.epsilon)
+            dice_scores.append(dice)
+
+        # avg dice score across classes
+        avg_dice = torch.mean(torch.stack(dice_scores))
+
+        # return dice loss
+        return 1.0 - avg_dice
