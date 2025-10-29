@@ -37,7 +37,7 @@ class DownSample(nn.Module):
 
 class UpSample(nn.Module):
     """
-    Up sampling: Transpose, space x 2 + skip + double convolution
+    Up sampling: Transpose, space x 2 + concat skip + double convolution
     """
     def __init__(self, input_channel: int, output_channel: int):
         super().__init__()
