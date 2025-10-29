@@ -195,6 +195,11 @@ for epoch in range(NUM_EPOCHS):
         # update progress bar with current loss
         train_bar.set_postfix({'loss': f'{loss.item():.4f}'})
 
+        # memory cleanup after each batch
+        del output, loss
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
     avg_train_loss = epoch_loss / num_batches
     train_losses.append(avg_train_loss)
 
@@ -224,6 +229,11 @@ for epoch in range(NUM_EPOCHS):
 
             # update progress bar with current dice score
             validation_bar.set_postfix({'dice': f'{batch_dice:.4f}'})
+
+            # memory cleanup after each batch
+            del output, probs, pred_labels
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
 
     avg_val_dice = val_dice / val_batches
     val_dice_scores.append(avg_val_dice)
