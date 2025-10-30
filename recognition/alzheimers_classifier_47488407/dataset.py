@@ -9,7 +9,7 @@ import numpy as np
 import torch
 import torchvision.transforms as T
 from torch import Tensor
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader, Dataset, Sampler
 from torch.utils.data.sampler import WeightedRandomSampler
 from torchvision.io import read_image
 
@@ -25,6 +25,58 @@ class SubjectEntry:
 class SliceEntry:
     subject: SubjectEntry
     slice_path: Path
+
+
+class SubjectBalancedSampler(Sampler[int]):
+    """Sample slice indices by first picking subjects nearly uniformly."""
+
+    def __init__(
+        self,
+        dataset: "AdniSlicesDataset",
+        num_samples: Optional[int] = None,
+        subject_weights: Optional[Dict[str, float]] = None,
+    ):
+        self.dataset = dataset
+        self.subject_to_indices: Dict[str, List[int]] = {}
+        for index, entry in enumerate(dataset.slice_entries):
+            subject_id = entry.subject.subject_id
+            self.subject_to_indices.setdefault(subject_id, []).append(index)
+        self.subject_ids = list(self.subject_to_indices.keys())
+        if not self.subject_ids:
+            raise RuntimeError("SubjectBalancedSampler requires at least one subject.")
+        self.num_samples = num_samples or len(dataset.slice_entries)
+        weight_values = []
+        if subject_weights is None:
+            weight_values = [1.0 for _ in self.subject_ids]
+        else:
+            for subject_id in self.subject_ids:
+                weight_values.append(float(subject_weights.get(subject_id, 1.0)))
+        weights = torch.tensor(weight_values, dtype=torch.float32)
+        if torch.all(weights <= 0):
+            raise ValueError("subject_weights must contain positive values.")
+        self.subject_probabilities = weights / weights.sum()
+
+    def __iter__(self):
+        generator = torch.Generator()
+        generator.manual_seed(torch.initial_seed())
+        subject_choices = torch.multinomial(
+            self.subject_probabilities,
+            self.num_samples,
+            replacement=True,
+            generator=generator,
+        )
+        for subject_idx in subject_choices.tolist():
+            subject_id = self.subject_ids[subject_idx]
+            slice_indices = self.subject_to_indices[subject_id]
+            slice_choice = torch.randint(
+                len(slice_indices),
+                (1,),
+                generator=generator,
+            ).item()
+            yield slice_indices[slice_choice]
+
+    def __len__(self):
+        return self.num_samples
 
 
 def load_splits(path: Path) -> Dict[str, List[Dict[str, str]]]:
@@ -219,6 +271,7 @@ def build_dataloaders(
     slice_axis: int = 2,
     slice_fraction: Sequence[float] = (0.2, 0.8),
     oversample: bool = True,
+    subject_balanced: bool = True,
 ):
     """Construct dataloaders for each split.
 
@@ -246,21 +299,44 @@ def build_dataloaders(
 
     loaders = {}
     for split, dataset in datasets.items():
-        if split == "train" and oversample:
-            labels = [entry.subject.label for entry in dataset.slice_entries]
-            class_counts = np.bincount(labels)
-            class_weights = 1.0 / (class_counts + 1e-6)
-            sample_weights = [class_weights[label] for label in labels]
-            sampler = WeightedRandomSampler(
-                weights=sample_weights,
-                num_samples=len(sample_weights),
-                replacement=True,
-            )
-            # Keeps the minority class from being drowned out by healthy scans.
+        if split == "train":
+            sampler = None
+            if subject_balanced:
+                subject_weights = None
+                if oversample:
+                    subject_label_counts = {}
+                    for subject in dataset.subjects:
+                        subject_label_counts[subject.label] = (
+                            subject_label_counts.get(subject.label, 0) + 1
+                        )
+                    class_weights = {
+                        label: 1.0 / (count + 1e-6)
+                        for label, count in subject_label_counts.items()
+                    }
+                    subject_weights = {
+                        subject.subject_id: class_weights[subject.label]
+                        for subject in dataset.subjects
+                    }
+                sampler = SubjectBalancedSampler(
+                    dataset,
+                    num_samples=len(dataset.slice_entries),
+                    subject_weights=subject_weights,
+                )
+            elif oversample:
+                labels = [entry.subject.label for entry in dataset.slice_entries]
+                class_counts = np.bincount(labels)
+                class_weights = 1.0 / (class_counts + 1e-6)
+                sample_weights = [class_weights[label] for label in labels]
+                sampler = WeightedRandomSampler(
+                    weights=sample_weights,
+                    num_samples=len(sample_weights),
+                    replacement=True,
+                )
             loaders[split] = DataLoader(
                 dataset,
                 batch_size=batch_size,
                 sampler=sampler,
+                shuffle=sampler is None,
                 num_workers=num_workers,
                 pin_memory=True,
             )
@@ -268,7 +344,7 @@ def build_dataloaders(
             loaders[split] = DataLoader(
                 dataset,
                 batch_size=batch_size,
-                shuffle=split == "train",
+                shuffle=False,
                 num_workers=num_workers,
                 pin_memory=True,
             )
