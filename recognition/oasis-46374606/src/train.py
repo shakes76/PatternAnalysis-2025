@@ -350,9 +350,7 @@ def main():
     parser = argparse.ArgumentParser(description="UNet training/evaluation with checkpoint saving.")
     parser.add_argument("--config", type=str, default="configs/default.yaml", help="Path to YAML config file.")
     parser.add_argument("--dry-run", action="store_true", help="Run a one-batch forward check and exit.")
-    parser.add_argument("--test-only", action="store_true", help="Only evaluate a checkpoint (no training).")
     parser.add_argument("--ckpt", type=str, default="", help="Path to a checkpoint for --test-only or custom eval.")
-    parser.add_argument("--device", type=str, default="", help="Override device from config (e.g., 'cuda:0')")
     args = parser.parse_args()
 
     # Load config
@@ -368,7 +366,7 @@ def main():
             sys.exit(1)
 
     # Set device & seed
-    device = set_device(args.device or cfg.get("device", "auto"))
+    device = set_device(cfg.get("device", "auto"))
     set_seed(cfg.get("seed", 44))
 
     # Path and hyperparam prints
@@ -403,7 +401,6 @@ def main():
         input_channel=mcfg["in_channels"],
         num_class=mcfg["num_classes"],
         base_channel=mcfg.get("base_channels", 32),
-        
         norm=cfg["model"].get("norm", "batch"),
         dropout=cfg["model"].get("dropout", 0.0),
         deep_supervision=cfg["model"].get("deep_supervision", False),
@@ -445,13 +442,16 @@ def main():
     best_path = save_dir / "best.ckpt"
 
     # Evaluate a checkpoint and exit
-    if args.test_only or args.ckpt:
+    if args.ckpt:
         ckpt_path = Path(args.ckpt) if args.ckpt else best_path
+        
         if not ckpt_path.exists():
             print(f"Checkpoint not found: {ckpt_path}")
             return
+        
         data = torch.load(ckpt_path, map_location="cpu")
         model.load_state_dict(data["model_state"])
+        
         if test_loader is None:
             print("No test set provided; evaluating on validation set instead.")
             eval_loader = val_loader

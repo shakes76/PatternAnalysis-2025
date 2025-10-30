@@ -526,18 +526,19 @@ if __name__ == "__main__":
 
     # main flow
     tmpdir = tempfile.mkdtemp(prefix="seg2d_")
+    
     try:
         root = Path(tmpdir)
         H, W = 64, 64
         pixels = [0, 63, 126]  # raw mask pixel values to simulate 3 classes
 
-        # 1) build toy dataset
+        # build toy dataset
         _create_toy_dataset(root, H, W, pixels)
 
-        # 2) inject an unknown raw value into one VAL mask
+        # inject an unknown raw value into one VAL mask
         _ = _inject_unknown_val_mask(root, H, W, case="case_001", unknown=200)
 
-        # 3) config (scheme A + ignore_index)
+        # config
         cfg = {
             "data": {
                 "root": str(root),

@@ -1,19 +1,28 @@
 # 2D OASIS Brain Dataset Segmentation With Improved UNet
 
-The first stage I am aiming to solve the 2D OASIS brain data set with **improved UNet**. If possbile I will then try to solve the 3D dataset with the 3D improved UNet.
+The first stage I am aiming to solve the 2D OASIS brain data set with **improved UNet**. If possbile I will then try to solve the HipMRI Study/3D Data.
 
 **Aims:** The goal for 2D OASIS problem should have all labels with a minimum Dice similarity coefficient of 0.9 on the test set.
+
 
 ```
 oasis-46374606/
 ├── README.md
-├── 
 ├── .gitignore
 ├── configs/
-│   └── default.yaml配置
-├── data (ignored)/
-├── runs/
-│   ├── 
+│   └── default.yaml (For Oasis 2D)
+├── OASIS (Dataset)/
+│   ├── keras_png_slices_seg_test/
+│   ├── keras_png_slices_seg_train/
+│   ├── keras_png_slices_seg_validate/
+│   ├── keras_png_slices_test/
+│   ├── keras_png_slices_train/
+│   ├── keras_png_slices_validate/
+├── runs (ignored)/
+│   ├── preds/ (images)
+│   ├── best.ckpt
+│   ├── curves.png
+│   ├── history.json
 ├── src/
 │   ├── modules.py
 │   ├── train.py
@@ -21,6 +30,7 @@ oasis-46374606/
 │   ├── dataset.py
 ```
 
+After download the dataset
 ## Design Overview
 The first idea is to build up a normal UNet with all functions processed successfuly as a baseline. And then make improvements on its original strucutre.
 
@@ -62,6 +72,7 @@ Restores the model from the training checkpoint and performs batch inference, pr
 
 
 The configs fold has been created with basic configs in `default.yaml`.
+
 Basic configuration check: `python src/train.py --config configs/default.yaml --dry-run`
 
 Except Result:
@@ -173,4 +184,6 @@ Per-class Dice: 0.9989 0.9388 0.9404 0.9598
 Mean Dice: 0.9595 | Min Dice: 0.9388
 ```
 
-python src\predict.py --ckpt runs\best.ckpt --input OASIS/keras_png_slices_test --output runs\preds --overlay
+
+
+python src\predict.py --ckpt runs\best.ckpt --input OASIS\keras_png_slices_test --output runs\preds --overlay

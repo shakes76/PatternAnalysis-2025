@@ -110,7 +110,7 @@ class OutConv(nn.Module):
 
 class UNet(nn.Module):
     """
-    UNet baseline
+    UNet baseline - UNet Improved
     """
     def __init__(self, input_channel: int = 1, num_class: int = 4, base_channel: int = 32,
                  norm: str = "batch", dropout: float = 0.0,
