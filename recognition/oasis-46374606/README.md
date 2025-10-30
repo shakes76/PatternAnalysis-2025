@@ -126,7 +126,7 @@ runs/
   /curves.png
   /history.json
 ```
-**You need create a runs folder to save the checkpoint for predict.** Due to some errors, I am uable to create an empty `runs` folder and upload into Github.
+**You need create a runs folder if not exist to save the checkpoint for predict.**
 
 ---
 
