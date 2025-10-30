@@ -61,8 +61,8 @@ def print_confusion_matrix(cm, class_names=['NC', 'AD']):
         class_names (List[str]): Names for classes in order [NC, AD].
     """
     print("\nConfusion Matrix:")
-    print("Predicted →  NC     AD")
-    print("True ↓")
+    print("            Predicted")
+    print("True        NC     AD")
     print(f"NC          {cm[0,0]:<6} {cm[0,1]:<6}")
     print(f"AD          {cm[1,0]:<6} {cm[1,1]:<6}")
 

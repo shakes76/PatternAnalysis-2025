@@ -22,8 +22,8 @@ class Config:
     """
     def __init__(self):
         self.data_dir = 'data'
-        self.batch_size = 16
-        self.num_workers = 4
+        self.batch_size = 128
+        self.num_workers = 8
 
         self.model_name = 'convnext_base'
         self.pretrained = True
@@ -33,7 +33,7 @@ class Config:
         self.lr = 1e-4
         self.weight_decay = 1e-4
         self.patience = 10
-        self.val_ratio = 0.1  # fraction of train set used for validation
+        self.val_ratio = 0.1  
 
         self.device = 'auto'
         self.seed = 42
@@ -80,10 +80,7 @@ def create_data_loaders(data_dir, batch_size, num_workers, val_ratio=0.1, seed=4
         Tuple[DataLoader, DataLoader]: Train and validation loaders.
     """
     train_transform = transforms.Compose([
-        transforms.RandomResizedCrop(224, scale=(0.8, 1.0)),
-        transforms.RandomHorizontalFlip(),
-        transforms.RandomRotation(15),
-        transforms.ColorJitter(brightness=0.1, contrast=0.1, saturation=0.1),
+        transforms.Resize((224, 224)),
         transforms.ToTensor(),
         transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
     ])
