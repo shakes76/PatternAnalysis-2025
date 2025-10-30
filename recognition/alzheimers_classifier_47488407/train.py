@@ -8,8 +8,6 @@ import torch
 from torch import nn
 from torch.cuda.amp import GradScaler, autocast
 from torch.utils.tensorboard import SummaryWriter
-from timm.data import Mixup
-from timm.loss import SoftTargetCrossEntropy
 from tqdm.auto import tqdm
 
 from .dataset import build_dataloaders, build_transforms
@@ -36,7 +34,6 @@ def parse_args():
     parser.add_argument("--image-size", type=int, default=224)
     parser.add_argument("--dropout", type=float, default=0.05)
     parser.add_argument("--drop-path", type=float, default=0.1)
-    parser.add_argument("--mixup-alpha", type=float, default=0.0)
     return parser.parse_args()
 
 
@@ -87,18 +84,7 @@ def train(args):
         dropout=args.dropout,
         drop_path=args.drop_path,
     ).to(device)
-    if args.mixup_alpha > 0:
-        mixup_fn = Mixup(
-            mixup_alpha=args.mixup_alpha,
-            cutmix_alpha=0.0,
-            num_classes=num_classes,
-            label_smoothing=0.0,
-        )
-        train_criterion = SoftTargetCrossEntropy()
-        eval_criterion = nn.CrossEntropyLoss()
-    else:
-        mixup_fn = None
-        train_criterion = eval_criterion = nn.CrossEntropyLoss()
+    criterion = nn.CrossEntropyLoss()
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, args.epochs))
     scaler = GradScaler(enabled=args.amp and device.type == "cuda")
@@ -112,18 +98,17 @@ def train(args):
         train_loss, train_acc = run_train_epoch(
             model=model,
             dataloader=dataloaders["train"],
-            criterion=train_criterion,
+            criterion=criterion,
             optimizer=optimizer,
             scaler=scaler,
             device=device,
             epoch=epoch,
             use_amp=args.amp and device.type == "cuda",
-            mixup_fn=mixup_fn,
         )
         val_loss, val_acc, val_subject = run_eval_epoch(
             model=model,
             dataloader=dataloaders["val"],
-            criterion=eval_criterion,
+            criterion=criterion,
             device=device,
             epoch=epoch,
         )
@@ -226,7 +211,6 @@ def run_train_epoch(
     device,
     epoch,
     use_amp,
-    mixup_fn=None,
 ):
     model.train()
     total_loss = 0.0
@@ -236,9 +220,6 @@ def run_train_epoch(
     for inputs, targets in tqdm(dataloader, desc=f"Epoch {epoch + 1} train", leave=False):
         inputs = inputs.to(device, non_blocking=True)
         targets = targets.to(device, non_blocking=True)
-        targets_for_metrics = targets
-        if mixup_fn is not None:
-            inputs, targets = mixup_fn(inputs, targets)
 
         optimizer.zero_grad(set_to_none=True)
 
@@ -256,8 +237,7 @@ def run_train_epoch(
 
         preds = outputs.argmax(dim=1)
         total_loss += loss.item() * inputs.size(0)
-        metric_targets = targets_for_metrics if mixup_fn is not None else targets
-        total_correct += (preds == metric_targets).sum().item()
+        total_correct += (preds == targets).sum().item()
         total_samples += inputs.size(0)
 
     avg_loss = total_loss / max(1, total_samples)
