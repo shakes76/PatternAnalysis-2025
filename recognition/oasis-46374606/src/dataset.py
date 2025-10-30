@@ -6,10 +6,7 @@ import torch
 from torch.utils.data import Dataset, DataLoader
 
 
-# ------------------------------
-# File enumeration / key helpers
-# ------------------------------
-def list_images(p: Path, recursive: bool = True) -> List[Path]:
+def list_images(p: Path, recursive: bool = True):
     """
     List PNG image files.
 
@@ -25,7 +22,7 @@ def list_images(p: Path, recursive: bool = True) -> List[Path]:
     return [f for f in sorted(files) if f.is_file() and f.suffix.lower() in exts]
 
 
-def as_list(x: Union[str, List[str], None]) -> List[str]:
+def as_list(x: Union[str, List[str], None]):
     """
     Normalize inputs into a list of strings.
 
@@ -47,7 +44,7 @@ def key_from_path(
     strip_suffixes: List[str],
     strip_prefixes: List[str],
     to_lower: bool = True
-) -> str:
+):
     """
     Build a matching key from filename by stripping configured prefixes/suffixes.
 
@@ -194,11 +191,11 @@ class OASIS2DSegDataset(Dataset):
             self.label_values = None
             self.value2index = None
 
-    def __len__(self) -> int:
+    def __len__(self):
         """Dataset length (number of paired samples)."""
         return len(self.images)
 
-    def read_image(self, path: Path) -> np.ndarray:
+    def read_image(self, path: Path):
         """
         Read a grayscale image and resize with bilinear interpolation.
 
@@ -214,7 +211,7 @@ class OASIS2DSegDataset(Dataset):
         img = cv2.resize(img, (self.W, self.H), interpolation=cv2.INTER_LINEAR)
         return img
 
-    def read_mask(self, path: Path) -> np.ndarray:
+    def read_mask(self, path: Path):
         """
         Read a grayscale mask, resize with nearest-neighbor, and apply remapping.
 
@@ -247,7 +244,7 @@ class OASIS2DSegDataset(Dataset):
 
         return mask
 
-    def img_norm(self, img_f32: np.ndarray) -> np.ndarray:
+    def img_norm(self, img_f32: np.ndarray):
         """
         Apply normalization to image.
 
@@ -310,7 +307,7 @@ class OASIS2DSegDataset(Dataset):
 
 
 # Data loader
-def parse_image_size(v) -> Tuple[int, int]:
+def parse_image_size(v):
     """
     Parse image_size config into (H, W).
 
@@ -327,7 +324,7 @@ def parse_image_size(v) -> Tuple[int, int]:
     raise ValueError("data.image_size must be int or a 2-element list/tuple [H, W]")
 
 
-def seed_worker(worker_id: int) -> None:
+def seed_worker(worker_id: int):
     """
     Set numpy RNG seed for each DataLoader worker.
 
@@ -338,10 +335,10 @@ def seed_worker(worker_id: int) -> None:
     np.random.seed(worker_seed)
 
 
-def build_dataloaders(cfg: Dict) -> Dict[str, DataLoader]:
+def build_dataloaders(cfg: Dict):
     """
     Build PyTorch DataLoaders for train/val/test splits.
-    Locks label mapping to TRAIN and reuses it for VAL/TEST (scheme A).
+    Locks label mapping to TRAIN and reuses it for VAL/TEST.
     """
     data = cfg.get("data", {})
     root = Path(data.get("root", "."))
@@ -380,7 +377,7 @@ def build_dataloaders(cfg: Dict) -> Dict[str, DataLoader]:
     locked_label_values = train_ds.label_values if label_values_cfg is None else label_values_cfg
 
     # Factory for VAL/TEST using locked mapping (disable auto-remap)
-    def make(images_key: str, masks_key: str, shuffle: bool) -> DataLoader:
+    def make(images_key: str, masks_key: str, shuffle: bool):
         images_dir = root / data[images_key]
         masks_dir = root / data[masks_key]
         assert images_dir.is_dir() and masks_dir.is_dir(), f"Path not found: {images_dir} or {masks_dir}"
@@ -437,7 +434,6 @@ if __name__ == "__main__":
     """
     import tempfile
     import shutil
-    from typing import List
 
     def _make_dummy_png(path: Path, value: int, H: int, W: int) -> None:
         """

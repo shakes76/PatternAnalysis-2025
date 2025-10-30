@@ -1,92 +1,477 @@
 import argparse
 import sys
+import time
+import json
 from pathlib import Path
+from typing import Dict, Any, Tuple, Optional, List
 import yaml
 import random
 import numpy as np
 import torch
+import torch.nn as nn
+from torch.utils.data import DataLoader
+from modules import UNet
+from dataset import build_dataloaders
 
 
-# Load config
 def load_config(path: str):
+    """
+    Load config file into a dictionary.
+
+    Returns:
+        dict: empty if not found or failed to parse.
+    """
     p = Path(path)
-    
-    # Check if config works correctly
     if not p.exists():
-        print(f"Config Not Found: {p.resolve()}")
+        print(f"Config file not found: {p.resolve()}")
         return {}
     with p.open("r", encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
     return cfg or {}
 
 
-def set_seed(seed: int = 44):
+def set_seed(seed: int = 44) -> None:
+    """
+    Fix all relevant RNGs for reproducibility.
+    """
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
-    
 
-# Set device to GPU if avaliable else CPU
-# The default config is using cuda, but you can change it to auto in configs
-def set_device(dev: str):
+
+def set_device(dev: str = "auto") -> torch.device:
+    """
+    Decide which device to use.
+
+    Priority when dev == "auto": 1.cuda, 2.apple silicon, 3.cpu
+    """
     if dev == "auto":
-        return "cuda is avaliable" if torch.cuda.is_available() else "cpu is avaliable"
-    return dev
+        if torch.cuda.is_available():
+            return torch.device("cuda")
+        
+        # Add additional mps for apple
+        if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+            return torch.device("mps")
+        return torch.device("cpu")
+    return torch.device(dev)
 
 
-def config_check(cfg: dict):
-    print("Path Check:")
+def config_check(cfg: Dict[str, Any]):
+    """
+    Check existence of data root and subdirectories defined in the config.
+    Prints findings.
+    """
+    print("== Path sanity check ==")
     data = cfg["data"]
     root = Path(data["root"]).expanduser()
-    print(f"root: {root}  ->  {'Path exists' if root.exists() else 'Path does not exists.'}")
-    keys = ["train_images","train_masks","val_images","val_masks","test_images","test_masks"]
+    print(f"root: {root}  ->  {'EXISTS' if root.exists() else 'MISSING!'}")
+    keys = ["train_images", "train_masks", "val_images", "val_masks", "test_images", "test_masks"]
     for k in keys:
-        p = root / data[k]
-        print(f"{k:<12}: {p}  ->  {'Exist' if p.exists() else 'Does not exists.'}")
-    
-    
-# Print out config summary
-def config_summary(cfg: dict, device: str):
+        sub = data.get(k)
+        if sub is None:
+            print(f"{k:<12}: (not provided in config)")
+            continue
+        p = root / sub
+        print(f"{k:<12}: {p}  ->  {'EXISTS' if p.exists() else 'MISSING!'}")
+
+
+def config_summary(cfg: Dict[str, Any], device: torch.device) -> None:
+    """
+    Print the most important hyperparameters in one place.
+    """
+    print("== Config summary ==")
     print(f"  seed           : {cfg.get('seed')}")
     print(f"  device         : {device}")
-    print(f"  img_size       : {cfg['data']['image_size']}")
+    print(f"  image_size     : {cfg['data']['image_size']}")
     print(f"  in_channels    : {cfg['model']['in_channels']}")
     print(f"  num_classes    : {cfg['model']['num_classes']}")
-    print(f"  base_channels  : {cfg['model']['base_channels']}")
+    print(f"  base_channels  : {cfg['model'].get('base_channels', 32)}")
+    print(f"  bilinear       : {cfg['model'].get('bilinear', True)}")
     print(f"  batch_size     : {cfg['train']['batch_size']}")
     print(f"  lr             : {cfg['train']['lr']}")
+    print(f"  epochs         : {cfg['train'].get('epochs', 50)}")
+    print(f"  amp            : {cfg['train'].get('amp', True)}")
+    print(f"  augment        : {cfg['train'].get('augment', True)}")
+    print(f"  save_dir       : {cfg['train'].get('save_dir', 'runs')}")
 
 
-# A simple run that checks the config works propably
-def dry_run(cfg: dict):
+
+# Loss & Metrics
+class DiceLoss(nn.Module):
+    """
+    Multi-class Dice loss (macro-average) over softmax probabilities and one-hot targets.
+    """
+    def __init__(self, eps: float = 1e-6):
+        super().__init__()
+        self.eps = eps
+
+    def forward(self, logits: torch.Tensor, target: torch.Tensor):
+        """
+        Args:
+            logits: [B, C, H, W]
+            target: [B, H, W] integer class indices
+        """
+        
+        # Convert logits to probability
+        probs = torch.softmax(logits, dim=1)
+        
+        # Convert target to one hot align with channel dimension
+        target_oh = torch.nn.functional.one_hot(
+            target, num_classes=probs.shape[1]
+        ).permute(0, 3, 1, 2).float()
+
+        dims = (0, 2, 3)
+        inter = (probs * target_oh).sum(dims)
+        denom = probs.sum(dims) + target_oh.sum(dims)
+        dice_per_class = (2.0 * inter + self.eps) / (denom + self.eps)
+        
+        # 1 - macro Dice as loss
+        return 1.0 - dice_per_class.mean()
+
+
+class CombinedLoss(nn.Module):
+    """
+    Linear combination: CrossEntropyLoss + DiceLoss.
+
+    Rationale:
+        - CE is strong for per-pixel multi-class classification
+        - Dice focuses on region overlap and helps with class imbalance
+    """
+    def __init__(self, ce_weight: float = 0.5, dice_weight: float = 0.5, ignore_index: int = -100):
+        super().__init__()
+        self.ce = nn.CrossEntropyLoss(ignore_index=ignore_index)
+        self.dice = DiceLoss()
+        self.wce = float(ce_weight)
+        self.wdi = float(dice_weight)
+
+    def forward(self, logits: torch.Tensor, target: torch.Tensor):
+        # Weighted sum of CE and Dice
+        return self.wce * self.ce(logits, target) + self.wdi * self.dice(logits, target)
+
+
+@torch.no_grad()
+def compute_per_class_dice(logits: torch.Tensor, target: torch.Tensor, num_classes: int):
+    """    
+    Compute per-class Dice from hard predictions (argmax of softmax).
+    If a class is absent in both prediction and target, return Dice=1.0 for that class.
+
+    Returns:
+        np.ndarray: Dice by category
+    """
+    
+    # Hard prediction via argmax over class dimension
+    pred = torch.softmax(logits, dim=1).argmax(1)
+    dices: List[float] = []
+
+    for c in range(num_classes):
+        pred_c = (pred == c)
+        tgt_c  = (target == c)
+        inter = (pred_c & tgt_c).sum().item()
+        denom = pred_c.sum().item() + tgt_c.sum().item()
+        
+        # define 1.0 if class absent in both
+        dice = (2.0 * inter / denom) if denom > 0 else 1.0
+        dices.append(float(dice))
+
+    return np.array(dices, dtype=np.float32)
+
+
+def train_one_epoch(
+    model: nn.Module,
+    loader: DataLoader,
+    optimizer: torch.optim.Optimizer,
+    criterion: nn.Module,
+    device: torch.device,
+    scaler: Optional[torch.cuda.amp.GradScaler] = None,
+):
+    """
+    Train for one epoch and return the average training loss.
+
+    Returns:
+        float: average training loss for that epoch
+    """
+    model.train()
+    total_loss = 0.0
+
+    for imgs, masks in loader:
+        imgs = imgs.to(device, non_blocking=True)
+        masks = masks.to(device, non_blocking=True)
+
+        optimizer.zero_grad(set_to_none=True)
+
+        if scaler is not None:
+            # Mixed precision path (CUDA only)
+            with torch.cuda.amp.autocast():
+                logits = model(imgs)
+                loss = criterion(logits, masks)
+                
+            scaler.scale(loss).backward()
+            scaler.step(optimizer)
+            scaler.update()
+        else:
+            logits = model(imgs)
+            loss = criterion(logits, masks)
+            loss.backward()
+            optimizer.step()
+
+        total_loss += float(loss.item())
+
+    return total_loss / max(len(loader), 1)
+
+
+@torch.no_grad()
+def evaluate(model: nn.Module, loader: Optional[DataLoader], device: torch.device, num_classes: int):
+    """
+    Evaluate model and return dice statistics. 
+    If loader is None or empty, return zeros.
+
+    Returns:
+        Dict[str, Any]: Average dice, minimum dice, dice list
+    """
+    
+    # If loader empty return 0
+    if loader is None or len(loader) == 0:
+        return {"mean": 0.0, "min": 0.0, "per_class": [0.0] * num_classes}
+    
+    # evaluation mode, disable training-specific behaviors
+    model.eval()
+    dice_batches: List[np.ndarray] = []
+
+    for imgs, masks in loader:
+        imgs = imgs.to(device, non_blocking=True)
+        masks = masks.to(device, non_blocking=True)
+        logits = model(imgs)
+        
+        # Collect dice by category for each batch
+        dice_batches.append(compute_per_class_dice(logits, masks, num_classes))
+    
+    # Average across batches to get per-class Dice
+    dices = np.stack(dice_batches, axis=0).mean(axis=0)
+    return {"mean": float(dices.mean()), "min": float(dices.min()), "per_class": dices.tolist()}
+
+
+def save_checkpoint(state: Dict[str, Any], path: Path):
+    """
+    Save a checkpoint to runs for predict
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(state, path)
+
+
+def one_batch_sanity_check(
+    model: nn.Module,
+    loader: Optional[DataLoader],
+    device: torch.device,
+    num_classes: int
+):
+    """
+    Run a single forward pass to verify output shape and channel count.
+
+    Returns:
+        Tuple[int, int, int, int]: (B, C, H, W) of the logits for the sanity batch.
+    """
+    
+    # Boundary check
+    if loader is None:
+        raise RuntimeError("Sanity check failed: DataLoader is None.")
+
+    model.eval()
+    for imgs, masks in loader:
+        imgs = imgs.to(device)
+        masks = masks.to(device)
+        with torch.no_grad():
+            logits = model(imgs)
+        assert logits.ndim == 4, f"Expected 4D logits, got shape: {tuple(logits.shape)}"
+        assert logits.shape[1] == num_classes, (
+            f"Model output channels ({logits.shape[1]}) != num_classes ({num_classes})."
+        )
+        _ = torch.softmax(logits, dim=1).argmax(1)  # ensure argmax path is valid
+        return tuple(logits.shape)
+
+    raise RuntimeError("Sanity check failed: DataLoader yielded no batches.")
+
+
+def dry_run(cfg: Dict[str, Any]):
+    """
+    Dry run for self check. 
+    Build dataloaders, model, and run a single forward pass to validate shapes.
+    """
     device = set_device(cfg.get("device", "auto"))
     set_seed(cfg.get("seed", 44))
     config_check(cfg)
     config_summary(cfg, device)
-    print("Config all set")
-    
+
+    loaders = build_dataloaders(cfg)
+    train_loader = loaders["train"]
+    val_loader = loaders.get("val", None)
+    test_loader = loaders.get("test", None)
+
+    # UNet
+    model = UNet(
+        input_channel=cfg["model"]["in_channels"],
+        num_class=cfg["model"]["num_classes"],
+        base_channel=cfg["model"].get("base_channels", 32),
+    ).to(device)
+
+    B, C, H, W = one_batch_sanity_check(model, val_loader or train_loader, device, cfg["model"]["num_classes"])
+    print(f"[dry-run] Forward pass OK: logits shape = ({B}, {C}, {H}, {W})")
+
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--config", type=str, default="configs/default.yaml", help="configs path")
-    parser.add_argument("--dry-run", action="store_true", help="config check")
+    parser = argparse.ArgumentParser(description="UNet training/evaluation with checkpoint saving.")
+    parser.add_argument("--config", type=str, default="configs/default.yaml", help="Path to YAML config file.")
+    parser.add_argument("--dry-run", action="store_true", help="Run a one-batch forward check and exit.")
+    parser.add_argument("--test-only", action="store_true", help="Only evaluate a checkpoint (no training).")
+    parser.add_argument("--ckpt", type=str, default="", help="Path to a checkpoint for --test-only or custom eval.")
+    parser.add_argument("--device", type=str, default="", help="Override device from config (e.g., 'cuda:0')")
     args = parser.parse_args()
 
+    # Load config
     cfg = load_config(args.config)
     if not cfg:
-        print("Config does not exist, please create configs/default.yaml")
+        print("[ERROR] Please create and fill the config file, e.g., configs/default.yaml")
         sys.exit(1)
 
-    for path in ["data", "model", "train"]:
-        if path not in cfg:
-            print(f"Config lack of '{path}'")
+    # Minimal schema check
+    for sec in ["data", "model", "train"]:
+        if sec not in cfg:
+            print(f"[ERROR] Missing '{sec}' section in config.")
             sys.exit(1)
+
+    # Set device & seed
+    device = set_device(args.device or cfg.get("device", "auto"))
+    set_seed(cfg.get("seed", 44))
+
+    # Path and hyperparam prints
+    config_check(cfg)
+    config_summary(cfg, device)
+
+    # Dataloaders
+    loaders = build_dataloaders(cfg)
+    train_loader = loaders["train"]
+    val_loader = loaders.get("val", None)
+    test_loader = loaders.get("test", None)
+
+    # Model
+    mcfg, tcfg = cfg["model"], cfg["train"]
     
-    # Simple config check
+    # UNet
+    model = UNet(
+        input_channel=mcfg["in_channels"],
+        num_class=mcfg["num_classes"],
+        base_channel=mcfg.get("base_channels", 32),
+    ).to(device)
+
+    # dry run
     if args.dry_run:
-        dry_run(cfg)
+        _ = one_batch_sanity_check(model, val_loader or train_loader, device, mcfg["num_classes"])
+        print("Sanity checks passed. Exiting.")
         return
+
+    # Optimizer
+    optimizer = torch.optim.AdamW(
+        model.parameters(),
+        lr=float(tcfg["lr"]),
+        weight_decay=float(tcfg.get("weight_decay", 0.0)),
+    )
+    criterion = CombinedLoss(
+        ce_weight=float(tcfg.get("ce_weight", 0.5)),
+        dice_weight=float(tcfg.get("dice_weight", 0.5)),
+        ignore_index=int(tcfg.get("ignore_index", -100)),
+    )
+
+    # AMP scaler if exist
+    use_amp = bool(tcfg.get("amp", True)) and device.type == "cuda"
+    scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
+
+    # Save checkpoints
+    save_dir = Path(tcfg.get("save_dir", "runs"))
+    save_dir.mkdir(parents=True, exist_ok=True)
+    best_path = save_dir / "best.ckpt"
+
+    # Evaluate a checkpoint and exit
+    if args.test_only or args.ckpt:
+        ckpt_path = Path(args.ckpt) if args.ckpt else best_path
+        if not ckpt_path.exists():
+            print(f"Checkpoint not found: {ckpt_path}")
+            return
+        data = torch.load(ckpt_path, map_location="cpu")
+        model.load_state_dict(data["model_state"])
+        if test_loader is None:
+            print("No test set provided; evaluating on validation set instead.")
+            eval_loader = val_loader
+        else:
+            eval_loader = test_loader
+
+        res = evaluate(model, eval_loader, device, mcfg["num_classes"])
+        print("Per-class Dice:", " ".join(f"{d:.4f}" for d in res["per_class"]))
+        print(f"Mean Dice: {res['mean']:.4f} | Min Dice: {res['min']:.4f}")
+        return
+
+    # Self pre-check
+    _ = one_batch_sanity_check(model, val_loader or train_loader, device, mcfg["num_classes"])
+
+    # Training loop
+    epochs = int(tcfg.get("epochs", 50))
+    history = {"train_loss": [], "val_mean_dice": [], "val_min_dice": []}
+    best_min_dice = -1.0
+
+    print(f"[TRAIN] device={device} | epochs={epochs} | optimizer=AdamW | amp={use_amp}")
+    for ep in range(1, epochs + 1):
+        t0 = time.time()
+
+        train_loss = train_one_epoch(model, train_loader, optimizer, criterion, device, scaler)
+
+        # Use validation set if available; otherwise fall back to train set for metric visibility
+        eval_loader = val_loader if val_loader is not None else train_loader
+        eval_scope = "val" if val_loader is not None else "train"
+        val_res = evaluate(model, eval_loader, device, mcfg["num_classes"])
+
+        # Book-keeping
+        history["train_loss"].append(train_loss)
+        history["val_mean_dice"].append(val_res["mean"])
+        history["val_min_dice"].append(val_res["min"])
+
+        # Save best checkpoint based on min Dice across classes
+        if val_res["min"] > best_min_dice:
+            best_min_dice = val_res["min"]
+            save_checkpoint(
+                {
+                    "cfg": cfg,
+                    "model_state": model.state_dict(),
+                    "optimizer_state": optimizer.state_dict(),
+                    "epoch": ep,
+                    "val_min_dice": best_min_dice,
+                },
+                best_path,
+            )
+
+        dt = time.time() - t0
+        per_class_str = " ".join(f"{d:.3f}" for d in val_res["per_class"])
+        print(
+            f"[E{ep:03d}] "
+            f"loss={train_loss:.4f} | "
+            f"{eval_scope}(mean/min)={val_res['mean']:.4f}/{val_res['min']:.4f} | "
+            f"{eval_scope}_per_class=[{per_class_str}] | "
+            f"{dt:.1f}s"
+        )
+
+        # History
+        with open(save_dir / "history.json", "w", encoding="utf-8") as f:
+            json.dump(history, f, ensure_ascii=False, indent=2)
+
+    # Final testing using the best checkpoint if it exists
+    if (save_dir / "best.ckpt").exists():
+        data = torch.load(save_dir / "best.ckpt", map_location="cpu")
+        model.load_state_dict(data["model_state"])
+
+    if test_loader is not None:
+        res = evaluate(model, test_loader, device, mcfg["num_classes"])
+        print("[TEST] Per-class Dice:", " ".join(f"{d:.4f}" for d in res["per_class"]))
+        print(f"[TEST] Mean Dice: {res['mean']:.4f} | Min Dice: {res['min']:.4f}")
+    else:
+        print("[TEST] No test set provided; skipping test evaluation.")
 
 
 if __name__ == "__main__":
