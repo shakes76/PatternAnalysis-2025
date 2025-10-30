@@ -40,7 +40,7 @@ def train():
     # training hyperparameters
     BATCH_SIZE = 1  # small bc 3D volume memory requirements
     LEARNING_RATE = 1e-4  # consistent with UNet paper
-    NUM_EPOCHS = 100  # max epochs - early stopping will likely stop earlier
+    NUM_EPOCHS = 3  # max epochs - early stopping will likely stop earlier
     WEIGHT_DECAY = 1e-5
 
     # early stopping
@@ -208,7 +208,7 @@ def train():
     print(f"train batches: {len(train_loader)}")
     print(f"test batches: {len(test_loader)}")
     print(
-        f"data loader optimization: num_workers={NUM_WORKERS}, pin_memory={PIN_MEMORY}, persistent_workers={NUM_WORKERS > 0}")
+        f"data loader optimisation: num_workers={NUM_WORKERS}, pin_memory={PIN_MEMORY}, persistent_workers={NUM_WORKERS > 0}")
 
     # TRAINING ####################################################################
 
@@ -229,7 +229,7 @@ def train():
         num_batches = 0
 
         train_bar = tqdm(
-            train_loader, desc=f"Training Epoch {epoch+1}", leave=False)
+            train_loader, desc=f"Train Epoch {epoch+1}/{NUM_EPOCHS}", leave=True)
         for _, (data, target) in enumerate(train_bar):
             # apply data augmentation during training
             if USE_AUGMENTATION and model.training:
@@ -286,6 +286,10 @@ def train():
 
         avg_train_loss = epoch_loss / num_batches
         train_losses.append(avg_train_loss)
+        
+        # update progress bar with final average loss before moving to validation
+        train_bar.set_postfix({'loss': f'{avg_train_loss:.4f} (avg)'})
+        train_bar.close()
 
         # VALIDATION PHASE
         model.eval()
@@ -294,7 +298,7 @@ def train():
 
         with torch.no_grad():
             validation_bar = tqdm(
-                test_loader, desc=f"Validation Epoch {epoch+1}", leave=False)
+                test_loader, desc=f"Valid Epoch {epoch+1}/{NUM_EPOCHS}", leave=True)
             for data, target in validation_bar:
                 # non_blocking=True allows overlap of data transfer with computation when using pin_memory
                 data, target = data.to(device, non_blocking=True), target.to(
@@ -324,6 +328,10 @@ def train():
 
         avg_val_dice = val_dice / val_batches
         val_dice_scores.append(avg_val_dice)
+        
+        # update progress bar with final average dice before moving to next epoch
+        validation_bar.set_postfix({'dice': f'{avg_val_dice:.4f} (avg)'})
+        validation_bar.close()
 
         print(
             f"  train loss: {avg_train_loss:.4f}, val dice: {avg_val_dice:.4f}")
