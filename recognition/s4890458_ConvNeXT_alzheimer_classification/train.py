@@ -1,0 +1,269 @@
+import os
+import time
+import json
+
+import torch
+import torch.nn as nn
+import torch.optim as optim
+from torch.optim import lr_scheduler
+from torch.utils.data import DataLoader
+import torchvision.transforms as transforms
+
+from dataset import AlzheimerDataset
+from modules import create_model
+
+
+class Config:
+    def __init__(self):
+        self.data_dir = 'data'
+        self.batch_size = 16
+        self.num_workers = 4
+
+        self.model_name = 'convnext_base'
+        self.pretrained = True
+        self.dropout = 0.5
+
+        self.epochs = 50
+        self.lr = 1e-4
+        self.weight_decay = 1e-4
+        self.patience = 10
+
+        self.device = 'auto'
+        self.seed = 42
+        self.checkpoint_dir = 'checkpoints'
+        self.resume = None
+
+
+def set_seed(seed):
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+
+
+def get_device(device_str):
+    if device_str == 'auto':
+        return torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    return torch.device(device_str)
+
+
+def create_data_loaders(data_dir, batch_size, num_workers):
+    train_transform = transforms.Compose([
+        transforms.RandomResizedCrop(224, scale=(0.8, 1.0)),
+        transforms.RandomHorizontalFlip(),
+        transforms.RandomRotation(15),
+        transforms.ColorJitter(brightness=0.1, contrast=0.1, saturation=0.1),
+        transforms.ToTensor(),
+        transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
+    ])
+
+    val_transform = transforms.Compose([
+        transforms.Resize((224, 224)),
+        transforms.ToTensor(),
+        transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
+    ])
+
+    train_dataset = AlzheimerDataset(data_dir, split='train', transform=train_transform)
+    val_dataset = AlzheimerDataset(data_dir, split='test', transform=val_transform)
+
+    train_loader = DataLoader(
+        train_dataset,
+        batch_size=batch_size,
+        shuffle=True,
+        num_workers=num_workers,
+        pin_memory=True
+    )
+
+    val_loader = DataLoader(
+        val_dataset,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=num_workers,
+        pin_memory=True
+    )
+
+    return train_loader, val_loader
+
+
+def train_epoch(model, train_loader, criterion, optimizer, device):
+    model.train()
+    running_loss = 0.0
+    correct = 0
+    total = 0
+
+    for inputs, labels in train_loader:
+        inputs, labels = inputs.to(device), labels.to(device)
+
+        optimizer.zero_grad()
+
+        outputs = model(inputs)
+        loss = criterion(outputs, labels)
+
+        loss.backward()
+        optimizer.step()
+
+        running_loss += loss.item() * inputs.size(0)
+        _, predicted = outputs.max(1)
+        total += labels.size(0)
+        correct += predicted.eq(labels).sum().item()
+
+    epoch_loss = running_loss / len(train_loader.dataset)
+    epoch_acc = 100. * correct / total
+
+    return epoch_loss, epoch_acc
+
+
+def validate_epoch(model, val_loader, criterion, device):
+    model.eval()
+    running_loss = 0.0
+    correct = 0
+    total = 0
+
+    with torch.no_grad():
+        for inputs, labels in val_loader:
+            inputs, labels = inputs.to(device), labels.to(device)
+
+            outputs = model(inputs)
+            loss = criterion(outputs, labels)
+
+            running_loss += loss.item() * inputs.size(0)
+            _, predicted = outputs.max(1)
+            total += labels.size(0)
+            correct += predicted.eq(labels).sum().item()
+
+    epoch_loss = running_loss / len(val_loader.dataset)
+    epoch_acc = 100. * correct / total
+
+    return epoch_loss, epoch_acc
+
+
+def save_checkpoint(model, optimizer, scheduler, epoch, best_acc, checkpoint_dir, filename):
+    os.makedirs(checkpoint_dir, exist_ok=True)
+
+    checkpoint = {
+        'epoch': epoch,
+        'model_state_dict': model.state_dict(),
+        'optimizer_state_dict': optimizer.state_dict(),
+        'scheduler_state_dict': scheduler.state_dict() if scheduler else None,
+        'best_acc': best_acc
+    }
+
+    torch.save(checkpoint, os.path.join(checkpoint_dir, filename))
+
+
+def load_checkpoint(model, optimizer, scheduler, checkpoint_path, device):
+    checkpoint = torch.load(checkpoint_path, map_location=device)
+
+    model.load_state_dict(checkpoint['model_state_dict'])
+    optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
+
+    if scheduler and checkpoint['scheduler_state_dict']:
+        scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
+
+    start_epoch = checkpoint['epoch']
+    best_acc = checkpoint['best_acc']
+
+    return start_epoch, best_acc
+
+
+if __name__ == '__main__':
+    config = Config()
+
+    set_seed(config.seed)
+
+    device = get_device(config.device)
+    print(f"Using device: {device}")
+
+    print("Creating data loaders...")
+    train_loader, val_loader = create_data_loaders(config.data_dir, config.batch_size, config.num_workers)
+    print(f"Train samples: {len(train_loader.dataset)}")
+    print(f"Validation samples: {len(val_loader.dataset)}")
+
+    print(f"Creating {config.model_name} model...")
+    model = create_model(
+        model_name=config.model_name,
+        num_classes=2,
+        pretrained=config.pretrained,
+        dropout=config.dropout
+    )
+    model = model.to(device)
+
+    total_params = sum(p.numel() for p in model.parameters())
+    trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    print(f"Total parameters: {total_params:,}")
+    print(f"Trainable parameters: {trainable_params:,}")
+
+    criterion = nn.CrossEntropyLoss()
+
+    if config.pretrained:
+        print("Freezing backbone parameters for initial training...")
+        for param in model.backbone.parameters():
+            param.requires_grad = False
+
+        optimizer = optim.AdamW(model.classifier.parameters(), lr=config.lr, weight_decay=config.weight_decay)
+    else:
+        optimizer = optim.AdamW(model.parameters(), lr=config.lr, weight_decay=config.weight_decay)
+
+    scheduler = lr_scheduler.CosineAnnealingLR(optimizer, T_max=config.epochs)
+
+    start_epoch = 0
+    best_acc = 0.0
+
+    if config.resume:
+        print(f"Resuming from checkpoint: {config.resume}")
+        start_epoch, best_acc = load_checkpoint(model, optimizer, scheduler, config.resume, device)
+
+    if config.pretrained and start_epoch >= 5:
+        print("Unfreezing backbone parameters...")
+        for param in model.backbone.parameters():
+            param.requires_grad = True
+        optimizer = optim.AdamW([
+            {'params': model.backbone.parameters(), 'lr': config.lr * 0.1}, 
+            {'params': model.classifier.parameters(), 'lr': config.lr}
+        ], weight_decay=config.weight_decay)
+
+
+    history = {
+        'train_loss': [], 'train_acc': [],
+        'val_loss': [], 'val_acc': []
+    }
+
+    print("Starting training...")
+
+    for epoch in range(start_epoch, config.epochs):
+        epoch_start_time = time.time()
+
+        train_loss, train_acc = train_epoch(model, train_loader, criterion, optimizer, device)
+
+        val_loss, val_acc = validate_epoch(model, val_loader, criterion, device)
+
+        scheduler.step()
+
+        history['train_loss'].append(train_loss)
+        history['train_acc'].append(train_acc)
+        history['val_loss'].append(val_loss)
+        history['val_acc'].append(val_acc)
+
+        epoch_time = time.time() - epoch_start_time
+        print(".4f")
+
+        if val_acc > best_acc:
+            best_acc = val_acc
+            save_checkpoint(model, optimizer, scheduler, epoch + 1, best_acc,
+                          config.checkpoint_dir, 'best_model.pth')
+            print(f"New best model saved with accuracy: {best_acc:.2f}%")
+
+        if (epoch + 1) % 10 == 0:
+            save_checkpoint(model, optimizer, scheduler, epoch + 1, best_acc,
+                          config.checkpoint_dir, f'checkpoint_epoch_{epoch+1}.pth')
+
+    save_checkpoint(model, optimizer, scheduler, config.epochs, best_acc,
+                  config.checkpoint_dir, 'final_model.pth')
+
+    with open(os.path.join(config.checkpoint_dir, 'training_history.json'), 'w') as f:
+        json.dump(history, f, indent=2)
+
+    print(f"\nTraining completed!")
+    print(f"Best validation accuracy: {best_acc:.2f}%")
+    print(f"Checkpoints saved to: {config.checkpoint_dir}")
