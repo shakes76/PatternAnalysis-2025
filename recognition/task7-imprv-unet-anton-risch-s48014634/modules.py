@@ -8,9 +8,60 @@ from torch.utils.checkpoint import checkpoint
 torch.manual_seed(420)
 
 
+class ResidualBlock(nn.Module):
+    """
+    3D residual block with two convolutional layers and residual connection
+    """
+
+    def __init__(self, in_channels: int, out_channels: int):
+        super().__init__()
+        self.in_channels = in_channels
+        self.out_channels = out_channels
+
+        # conv block: Conv3d -> BN -> ReLU -> Conv3d -> BN -> ReLU
+        self.conv1 = nn.Conv3d(in_channels, out_channels, 3, padding=1)
+        self.bn1 = nn.BatchNorm3d(out_channels)
+        self.relu1 = nn.ReLU(inplace=True)
+
+        self.conv2 = nn.Conv3d(out_channels, out_channels, 3, padding=1)
+        self.bn2 = nn.BatchNorm3d(out_channels)
+        self.relu2 = nn.ReLU(inplace=True)
+
+        # projection layer if channel dimensions don't match
+        if in_channels != out_channels:
+            self.projection = nn.Conv3d(in_channels, out_channels, 1)
+        else:
+            self.projection = None
+
+    def forward(self, x):
+        # main path
+        out = self.conv1(x)
+        out = self.bn1(out)
+        out = self.relu1(out)
+
+        out = self.conv2(out)
+        out = self.bn2(out)
+
+        # residual connection
+        if self.projection is not None:
+            residual = self.projection(x)
+        else:
+            residual = x
+
+        out = out + residual
+        out = self.relu2(out)
+
+        return out
+
+
 class UNet3D(nn.Module):
     """
-    3d unet for prostate segmentation with skip connections
+    3D improved UNet with residual connections and deep supervision
+
+    NEW FEATURES:
+    - Residual connections in encoder/decoder blocks for better gradient flow
+    - Deep supervision with auxiliary outputs at decoder levels during training
+    - Skip connections between encoder and decoder paths
 
     Args:
         in_channels: number of input channels
@@ -18,11 +69,13 @@ class UNet3D(nn.Module):
         init_features: number of features in the initial layer
 
     Returns:
-        None
+        During training: tuple (final_output, aux4, aux3, aux2, aux1)
+        During inference: single tensor final_output
 
     Example:
-        >>> unet = UNet3D(in_channels=1, num_classes=6, init_features=64)
+        >>> unet = UNet3D(in_channels=1, num_classes=6, init_features=16)
         >>> input = torch.randn(1, 1, 256, 256, 128)
+        >>> unet.eval()
         >>> output = unet(input)
         >>> print(output.shape)
         torch.Size([1, 6, 256, 256, 128])
@@ -36,155 +89,139 @@ class UNet3D(nn.Module):
         # higher values = more parameters but better feature learning
         self.init_features = init_features
 
-        # encoder (downsampling path)
-        self.enc1 = nn.Sequential(
-            # first conv block, single input channel, init_features feature maps
-            nn.Conv3d(in_channels, init_features, 3, padding=1),
-            # batch normalisation for stable training
-            nn.BatchNorm3d(init_features),
-            nn.ReLU(inplace=True),            # relu activation
-            # second conv, deeper features
-            nn.Conv3d(init_features, init_features, 3, padding=1),
-            nn.BatchNorm3d(init_features),
-            nn.ReLU(inplace=True)
-        )
+        # encoder (downsampling path with residual blocks)
+        # enc1: 2 residual blocks (in_channels -> init_features)
+        self.enc1_res1 = ResidualBlock(in_channels, init_features)
+        self.enc1_res2 = ResidualBlock(init_features, init_features)
 
-        self.enc2 = nn.Sequential(
-            # downsample spatial size by factor of 2
-            nn.MaxPool3d(2),
-            # increase channels from init_features -> init_features*2
-            nn.Conv3d(init_features, init_features*2, 3, padding=1),
-            nn.BatchNorm3d(init_features*2),
-            nn.ReLU(inplace=True),
-            nn.Conv3d(init_features*2, init_features*2, 3, padding=1),
-            nn.BatchNorm3d(init_features*2),
-            nn.ReLU(inplace=True)
-        )
+        # enc2: maxpool + 2 residual blocks (init_features -> init_features*2)
+        self.enc2_pool = nn.MaxPool3d(2)
+        self.enc2_res1 = ResidualBlock(init_features, init_features*2)
+        self.enc2_res2 = ResidualBlock(init_features*2, init_features*2)
 
-        self.enc3 = nn.Sequential(
-            nn.MaxPool3d(2),
-            # increase channels to init_features*4
-            nn.Conv3d(init_features*2, init_features*4, 3, padding=1),
-            nn.BatchNorm3d(init_features*4),
-            nn.ReLU(inplace=True),
-            nn.Conv3d(init_features*4, init_features*4, 3, padding=1),
-            nn.BatchNorm3d(init_features*4),
-            nn.ReLU(inplace=True)
-        )
+        # enc3: maxpool + 2 residual blocks (init_features*2 -> init_features*4)
+        self.enc3_pool = nn.MaxPool3d(2)
+        self.enc3_res1 = ResidualBlock(init_features*2, init_features*4)
+        self.enc3_res2 = ResidualBlock(init_features*4, init_features*4)
 
-        self.enc4 = nn.Sequential(
-            nn.MaxPool3d(2),
-            # increase channels to init_features*8
-            nn.Conv3d(init_features*4, init_features*8, 3, padding=1),
-            nn.BatchNorm3d(init_features*8),
-            nn.ReLU(inplace=True),
-            nn.Conv3d(init_features*8, init_features*8, 3, padding=1),
-            nn.BatchNorm3d(init_features*8),
-            nn.ReLU(inplace=True)
-        )
+        # enc4: maxpool + 2 residual blocks (init_features*4 -> init_features*8)
+        self.enc4_pool = nn.MaxPool3d(2)
+        self.enc4_res1 = ResidualBlock(init_features*4, init_features*8)
+        self.enc4_res2 = ResidualBlock(init_features*8, init_features*8)
 
-        # bottleneck (lowest spatial resolution, richest features)
-        self.bottleneck = nn.Sequential(
-            nn.MaxPool3d(2),
-            # deepest features, init_features*16 channels
-            nn.Conv3d(init_features*8, init_features*16, 3, padding=1),
-            nn.BatchNorm3d(init_features*16),
-            nn.ReLU(inplace=True),
-            nn.Conv3d(init_features*16, init_features*16, 3, padding=1),
-            nn.BatchNorm3d(init_features*16),
-            nn.ReLU(inplace=True)
-        )
+        # bottleneck: maxpool + 2 residual blocks (init_features*8 -> init_features*16)
+        self.bottleneck_pool = nn.MaxPool3d(2)
+        self.bottleneck_res1 = ResidualBlock(init_features*8, init_features*16)
+        self.bottleneck_res2 = ResidualBlock(
+            init_features*16, init_features*16)
 
-        # decoder (upsampling path with skip connections)
+        # decoder (upsampling path with residual blocks and skip connections)
+        # dec4: upconv + 2 residual blocks (init_features*16 -> init_features*8 after concat)
         self.upconv4 = nn.ConvTranspose3d(
-            init_features*16, init_features*8, 2, stride=2)  # upsample back to 32x32x64
-        self.dec4 = nn.Sequential(
-            # init_features*16 channels from concat (init_features*8 skip + init_features*8 upsampled)
-            nn.Conv3d(init_features*16, init_features*8, 3, padding=1),
-            nn.BatchNorm3d(init_features*8),
-            nn.ReLU(inplace=True),
-            nn.Conv3d(init_features*8, init_features*8, 3, padding=1),
-            nn.BatchNorm3d(init_features*8),
-            nn.ReLU(inplace=True)
-        )
+            init_features*16, init_features*8, 2, stride=2)
+        self.dec4_res1 = ResidualBlock(
+            init_features*16, init_features*8)  # after concat
+        self.dec4_res2 = ResidualBlock(init_features*8, init_features*8)
 
+        # dec3: upconv + 2 residual blocks (init_features*8 -> init_features*4 after concat)
         self.upconv3 = nn.ConvTranspose3d(
-            init_features*8, init_features*4, 2, stride=2)  # upsample to 64x64x32
-        self.dec3 = nn.Sequential(
-            # concat with encoder output (init_features*4 + init_features*4)
-            nn.Conv3d(init_features*8, init_features*4, 3, padding=1),
-            nn.BatchNorm3d(init_features*4),
-            nn.ReLU(inplace=True),
-            nn.Conv3d(init_features*4, init_features*4, 3, padding=1),
-            nn.BatchNorm3d(init_features*4),
-            nn.ReLU(inplace=True)
-        )
+            init_features*8, init_features*4, 2, stride=2)
+        self.dec3_res1 = ResidualBlock(
+            init_features*8, init_features*4)  # after concat
+        self.dec3_res2 = ResidualBlock(init_features*4, init_features*4)
 
+        # dec2: upconv + 2 residual blocks (init_features*4 -> init_features*2 after concat)
         self.upconv2 = nn.ConvTranspose3d(
-            init_features*4, init_features*2, 2, stride=2)  # upsample to 128x128x64
-        self.dec2 = nn.Sequential(
-            # concat with encoder output (init_features*2 + init_features*2)
-            nn.Conv3d(init_features*4, init_features*2, 3, padding=1),
-            nn.BatchNorm3d(init_features*2),
-            nn.ReLU(inplace=True),
-            nn.Conv3d(init_features*2, init_features*2, 3, padding=1),
-            nn.BatchNorm3d(init_features*2),
-            nn.ReLU(inplace=True)
-        )
+            init_features*4, init_features*2, 2, stride=2)
+        self.dec2_res1 = ResidualBlock(
+            init_features*4, init_features*2)  # after concat
+        self.dec2_res2 = ResidualBlock(init_features*2, init_features*2)
 
+        # dec1: upconv + 2 residual blocks (init_features*2 -> init_features after concat)
         self.upconv1 = nn.ConvTranspose3d(
-            init_features*2, init_features, 2, stride=2)  # upsample to 256x256x128
-        self.dec1 = nn.Sequential(
-            # concat with encoder output (init_features + init_features)
-            nn.Conv3d(init_features*2, init_features, 3, padding=1),
-            nn.BatchNorm3d(init_features),
-            nn.ReLU(inplace=True),
-            nn.Conv3d(init_features, init_features, 3, padding=1),
-            nn.BatchNorm3d(init_features),
-            nn.ReLU(inplace=True)
-        )
+            init_features*2, init_features, 2, stride=2)
+        self.dec1_res1 = ResidualBlock(
+            init_features*2, init_features)  # after concat
+        self.dec1_res2 = ResidualBlock(init_features, init_features)
 
         # output layer for voxel-wise classification
         # 1x1 conv maps init_features features -> num_classes
         self.output = nn.Conv3d(init_features, num_classes, 1)
 
+        # deep supervision auxiliary outputs
+        self.aux_output4 = nn.Conv3d(init_features*8, num_classes, 1)
+        self.aux_output3 = nn.Conv3d(init_features*4, num_classes, 1)
+        self.aux_output2 = nn.Conv3d(init_features*2, num_classes, 1)
+        self.aux_output1 = nn.Conv3d(init_features, num_classes, 1)
+
     def forward(self, x):
-        # encoder path with skip connections
-        enc1_out = self.enc1(x)            # 256x256x128xinit_features
-        enc2_out = self.enc2(enc1_out)     # 128x128x64xinit_features*2
-        enc3_out = self.enc3(enc2_out)     # 64x64x32xinit_features*4
-        enc4_out = self.enc4(enc3_out)     # 32x32x16xinit_features*8
+        # encoder path with residual blocks
+        # 256x256x128xinit_features
+        enc1_out = self.enc1_res2(self.enc1_res1(x))
+        # 128x128x64xinit_features*2
+        enc2_out = self.enc2_res2(self.enc2_res1(self.enc2_pool(enc1_out)))
+        enc3_out = self.enc3_res2(self.enc3_res1(
+            self.enc3_pool(enc2_out)))     # 64x64x32xinit_features*4
+        enc4_out = self.enc4_res2(self.enc4_res1(
+            self.enc4_pool(enc3_out)))     # 32x32x16xinit_features*8
 
-        # bottleneck with gradient checkpointing
-        bottleneck_out = checkpoint(self.bottleneck, enc4_out, use_reentrant=False) # 16x16x8xinit_features*16
+        # bottleneck with residual blocks and checkpointing
+        bottleneck_pooled = self.bottleneck_pool(enc4_out)
+        bottleneck_out = checkpoint(
+            lambda y: self.bottleneck_res2(self.bottleneck_res1(y)),
+            bottleneck_pooled,
+            use_reentrant=False
+        )  # 16x16x8xinit_features*16
 
-        # decoder path with skip connections and gradient checkpointing
+        # decoder path with residual blocks, skip connections, and deep supervision
         # upsample to 32x32x16xinit_features*8
         up4 = self.upconv4(bottleneck_out)
-        # concatenate with encoder features
         cat4 = torch.cat([up4, enc4_out], dim=1)
-        dec4_out = checkpoint(self.dec4, cat4, use_reentrant=False) # refine features
+        dec4_out = checkpoint(
+            lambda y: self.dec4_res2(self.dec4_res1(y)),
+            cat4,
+            use_reentrant=False
+        )
+        aux4 = self.aux_output4(dec4_out)  # deep supervision output
 
         # upsample to 64x64x32xinit_features*4
         up3 = self.upconv3(dec4_out)
         cat3 = torch.cat([up3, enc3_out], dim=1)
-        dec3_out = checkpoint(self.dec3, cat3, use_reentrant=False)
+        dec3_out = checkpoint(
+            lambda y: self.dec3_res2(self.dec3_res1(y)),
+            cat3,
+            use_reentrant=False
+        )
+        aux3 = self.aux_output3(dec3_out)  # deep supervision output
 
         # upsample to 128x128x64xinit_features*2
         up2 = self.upconv2(dec3_out)
         cat2 = torch.cat([up2, enc2_out], dim=1)
-        dec2_out = checkpoint(self.dec2, cat2, use_reentrant=False)
+        dec2_out = checkpoint(
+            lambda y: self.dec2_res2(self.dec2_res1(y)),
+            cat2,
+            use_reentrant=False
+        )
+        aux2 = self.aux_output2(dec2_out)  # deep supervision output
 
         # upsample to 256x256x128xinit_features
         up1 = self.upconv1(dec2_out)
         cat1 = torch.cat([up1, enc1_out], dim=1)
-        dec1_out = checkpoint(self.dec1, cat1, use_reentrant=False)
+        dec1_out = checkpoint(
+            lambda y: self.dec1_res2(self.dec1_res1(y)),
+            cat1,
+            use_reentrant=False
+        )
+        aux1 = self.aux_output1(dec1_out)  # deep supervision output
 
-        # output logits for each class per voxel
-        # final prediction (num_classes, h, w, d)
-        output = self.output(dec1_out)
+        # final output for each class per voxel
+        final_output = self.output(dec1_out)
 
-        return output
+        # return deep supervision outputs during training, final output during inference
+        if self.training:
+            return (final_output, aux4, aux3, aux2, aux1)
+        else:
+            return final_output
 
 
 class DiceLoss(nn.Module):
@@ -235,3 +272,70 @@ class DiceLoss(nn.Module):
 
         # return dice loss
         return 1.0 - avg_dice
+
+
+class DeepSupervisionDiceLoss(nn.Module):
+    """
+    dice loss with deep supervision support
+    computes weighted sum of dice losses from multiple decoder outputs
+    """
+
+    def __init__(self, num_classes: int, weights: list = None, epsilon: float = 1e-8):
+        super().__init__()
+        self.num_classes = num_classes
+        self.epsilon = epsilon
+
+        # default weights: final output gets weight 1.0, auxiliary outputs get 0.25 each
+        if weights is None:
+            self.weights = [1.0, 0.25, 0.25, 0.25, 0.25]
+        else:
+            self.weights = weights
+
+        # create base dice loss instance for reuse
+        self.base_dice_loss = DiceLoss(
+            num_classes=num_classes, epsilon=epsilon)
+
+    def forward(self, predictions, targets: torch.Tensor) -> torch.Tensor:
+        """
+        calc deep supervision dice loss
+
+        Args:
+            predictions: model outputs - tuple/list of (final, aux4, aux3, aux2, aux1)
+            targets: ground truth labels (batch_size, h, w, d)
+
+        Returns:
+            weighted dice loss tensor
+        """
+        # handle tuple/list of outputs (deep supervision)
+        if not isinstance(predictions, (tuple, list)):
+            raise ValueError(
+                "DeepSupervisionDiceLoss expects tuple/list of outputs. "
+                "Got single tensor - model should be in training mode."
+            )
+
+        # compute dice loss for each output
+        losses = []
+        for i, output in enumerate(predictions):
+            if i < len(self.weights):
+                weight = self.weights[i]
+                
+                # get spatial dimensions of output (batch_size, num_classes, h, w, d)
+                output_shape = output.shape[2:]  # (h, w, d)
+                target_shape = targets.shape[1:]  # (h, w, d)
+                
+                # downsample targets if output has smaller spatial dimensions
+                if output_shape != target_shape:
+                    # use nearest neighbor interpolation to preserve label values
+                    targets_downsampled = F.interpolate(
+                        targets.unsqueeze(1).float(),  # add channel dim for interpolation
+                        size=output_shape,
+                        mode='nearest'
+                    ).squeeze(1).long()  # remove channel dim and convert back to long
+                else:
+                    targets_downsampled = targets
+                
+                loss = self.base_dice_loss(output, targets_downsampled)
+                losses.append(weight * loss)
+
+        # return weighted sum
+        return sum(losses)
