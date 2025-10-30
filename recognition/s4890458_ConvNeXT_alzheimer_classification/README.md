@@ -3,9 +3,33 @@
 
 ## **Summary**
 
-I implemented a **binary image classifier** for Alzheimer's Disease (AD) versus Normal Control (NC) brain images using a custom **ConvNeXt-Tiny** architecture. The dataset consists of 2D brain slice images (grayscale converted to RGB) organized in folders by class, and the model uses **ImageNet-style transfer learning** with extensive data augmentation.
+I implemented a **binary image classifier** for Alzheimer's Disease (AD) versus Normal Control (NC) brain images using a custom **ConvNeXt-Tiny** architecture from scratch. The dataset consists of 2D brain slice images (grayscale converted to RGB) organized in folders by class, and the model uses **ImageNet-style transfer learning** with extensive data augmentation.
 
-My final model achieved a **test accuracy of 78.1%** with a balanced confusion matrix on the held-out test set.
+### **Implementation Highlights**
+
+**Architecture:**
+- Custom ConvNeXt implementation with 4 hierarchical stages (depths [3, 3, 9, 3])
+- Progressive channel expansion from 96 → 192 → 384 → 768 across stages
+- Total of 19 ConvNeXt blocks with stochastic depth regularization (0.0 → 0.1)
+- Modern components: LayerNorm2d, 7×7 depthwise convolutions, inverted bottleneck MLPs, GELU activation
+
+**Training Strategy:**
+- AdamW optimizer with OneCycleLR scheduler (5× base LR → 0.1× base LR)
+- Mixed precision training with PyTorch AMP for efficiency
+- Early stopping with patience=10 epochs
+- Class weighting (2× for AD) to address imbalance
+- Comprehensive augmentation: random crops, flips, rotations, affine transforms, color jitter, Gaussian blur
+- Percentile clipping (1st-99th percentile) for robust intensity normalization
+
+**Key Results:**
+- **Test Accuracy**: 78.1%
+- **Training Accuracy**: 99.6% (epoch 100)
+- **Validation Accuracy**: 99.1% (epoch 100)
+- **NC Sensitivity**: 94.3% (4282/4540 true negatives)
+- **AD Sensitivity**: 61.5% (2745/4460 true positives)
+- Notable generalization gap between validation (99.1%) and test (78.1%) suggests domain shift between train/test distributions
+
+The model demonstrates excellent in-distribution performance but shows room for improvement in generalizing to novel data distributions, which is common in medical imaging applications.
 
 ## **Algorithm Description**
 
@@ -107,6 +131,12 @@ The pipeline consists of three main components:
    - Gaussian blur
 4. **Normalization**: Images normalized to mean=0.5, std=0.5
 5. **Stratified Splitting**: Training set split 80/20 into train/validation, ensuring balanced class distribution
+
+#### **Data Leakage Prevention**
+- Train/val split is computed strictly within the training subset; the test set is untouched until final evaluation.
+- Distinct transform pipelines: training uses augmentation, validation/test use evaluation-only normalization.
+- Early stopping and checkpoint selection rely only on validation metrics, never test results.
+- `predict.py` evaluates exclusively on the held-out `test/` directory and does not read from `train/`.
 
 ### **Training** (`train.py`)
 
