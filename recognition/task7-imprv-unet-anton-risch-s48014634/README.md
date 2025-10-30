@@ -180,6 +180,27 @@ All individual classes obtained a Dice score greater than 0.7. The overall and p
 **Detailed Training Log:**  
  [public/train_baseline_unet-2025-10-29-211539.txt](public/train_baseline_unet-2025-10-29-211539.txt)
 
+**Prediction Results on Test Set:**
+
+The baseline model was evaluated on 3 sample test volumes, showing consistent performance:
+
+- **Average Overall Dice Score:** **0.9366**
+- **Per-class Average Dice Scores:**
+  - Background: 0.9988
+  - Bladder: 0.9896
+  - Body: 0.9262
+  - Bone: 0.9515
+  - Rectum: 0.8677
+  - Prostate: 0.8857
+
+**Figure 3. Sample Prediction Visualisations**  
+![Prediction Sample 1](public/baseline_unet_prediction_sample_1.png)  
+![Prediction Sample 2](public/baseline_unet_prediction_sample_2.png)  
+![Prediction Sample 3](public/baseline_unet_prediction_sample_3.png)
+
+**Prediction Log:**  
+ [public/predict_baseline_unet-2025-10-30-103601.txt](public/predict_baseline_unet-2025-10-30-103601.txt)
+
 ## requirements
 
 - torch (for deep learning)
