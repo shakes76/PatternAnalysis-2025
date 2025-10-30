@@ -34,6 +34,8 @@ def parse_args():
     parser.add_argument("--image-size", type=int, default=224)
     parser.add_argument("--dropout", type=float, default=0.05)
     parser.add_argument("--drop-path", type=float, default=0.1)
+    parser.add_argument("--class-weights", type=str, default=None,
+                        help="Comma-separated weights matching label_map order (e.g. '1.0,1.1').")
     return parser.parse_args()
 
 
@@ -84,7 +86,16 @@ def train(args):
         dropout=args.dropout,
         drop_path=args.drop_path,
     ).to(device)
-    criterion = nn.CrossEntropyLoss()
+    if args.class_weights:
+        weight_values = [float(w.strip()) for w in args.class_weights.split(",")]
+        if len(weight_values) != num_classes:
+            raise ValueError(
+                f"Expected {num_classes} class weights, got {len(weight_values)} from '{args.class_weights}'."
+            )
+        class_weights = torch.tensor(weight_values, device=device)
+        criterion = nn.CrossEntropyLoss(weight=class_weights)
+    else:
+        criterion = nn.CrossEntropyLoss()
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, args.epochs))
     scaler = GradScaler(enabled=args.amp and device.type == "cuda")
