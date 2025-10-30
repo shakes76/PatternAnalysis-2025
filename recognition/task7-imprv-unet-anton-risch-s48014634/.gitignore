@@ -15,3 +15,5 @@ metadata/
 checkpoints/
 
 plots/
+
+logs/
