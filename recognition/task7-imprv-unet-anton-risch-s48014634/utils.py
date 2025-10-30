@@ -1,4 +1,6 @@
 import torch
+import numpy as np
+from scipy.ndimage import rotate, zoom
 
 
 def calc_dice_score(pred, target, num_classes, epsilon=1e-8):
@@ -27,3 +29,94 @@ def calc_dice_score(pred, target, num_classes, epsilon=1e-8):
         dice_scores.append(dice)
 
     return torch.mean(torch.stack(dice_scores))
+
+
+def augment_3d_volume(mr_volume: np.ndarray, label_volume: np.ndarray,
+                      rotation_range: float = 15.0, scale_range: tuple = (0.9, 1.1),
+                      gamma_range: tuple = (0.8, 1.2), flip_prob: float = 0.5,
+                      apply_prob: float = 0.5) -> tuple:
+    """
+    apply 3D augmentation transforms to MR volume and corresponding labels
+
+    Args:
+        mr_volume: input MR image volume (H, W, D)
+        label_volume: corresponding label volume (H, W, D)
+        rotation_range: maximum rotation angle in degrees (±rotation_range)
+        scale_range: tuple of (min_scale, max_scale) for uniform scaling
+        gamma_range: tuple of (min_gamma, max_gamma) for gamma correction
+        flip_prob: probability of applying left-right flip
+        apply_prob: probability of applying any augmentation (default 0.5)
+
+    Returns:
+        tuple of (augmented_mr_volume, augmented_label_volume)
+    """
+    # decide whether to apply augmentation
+    if np.random.random() > apply_prob:
+        return mr_volume.copy(), label_volume.copy()
+
+    mr_aug = mr_volume.copy()
+    label_aug = label_volume.copy()
+
+    # random 3D rotation (±rotation_range degrees around each axis)
+    if np.random.random() < 0.5:  # 50% chance
+        axes = [(0, 1), (0, 2), (1, 2)]  # rotation planes
+        axis = axes[np.random.randint(0, 3)]
+        angle = np.random.uniform(-rotation_range, rotation_range)
+
+        # apply same rotation to both MR and labels
+        # use order=0 for labels (nearest neighbor) to preserve label values
+        mr_aug = rotate(mr_aug, angle, axes=axis, reshape=False,
+                        order=1, mode='constant', cval=0)
+        label_aug = rotate(label_aug, angle, axes=axis,
+                           reshape=False, order=0, mode='constant', cval=0)
+
+    # random 3D scaling (uniform scaling 0.9-1.1x)
+    if np.random.random() < 0.5:  # 50% chance
+        scale_factor = np.random.uniform(scale_range[0], scale_range[1])
+        zoom_factors = (scale_factor, scale_factor, scale_factor)
+
+        # apply same scaling to both MR and labels
+        mr_aug = zoom(mr_aug, zoom_factors, order=1, mode='constant', cval=0)
+        label_aug = zoom(label_aug, zoom_factors,
+                         order=0, mode='constant', cval=0)
+
+        # crop or pad to original size
+        H, W, D = mr_volume.shape
+        H_aug, W_aug, D_aug = mr_aug.shape
+
+        if H_aug > H or W_aug > W or D_aug > D:
+            # crop to original size (center crop)
+            start_h = (H_aug - H) // 2
+            start_w = (W_aug - W) // 2
+            start_d = (D_aug - D) // 2
+            mr_aug = mr_aug[start_h:start_h+H,
+                            start_w:start_w+W, start_d:start_d+D]
+            label_aug = label_aug[start_h:start_h+H,
+                                  start_w:start_w+W, start_d:start_d+D]
+        else:
+            # pad to original size (center pad)
+            pad_h = (H - H_aug) // 2
+            pad_w = (W - W_aug) // 2
+            pad_d = (D - D_aug) // 2
+            mr_aug = np.pad(mr_aug, ((pad_h, H-H_aug-pad_h), (pad_w, W-W_aug-pad_w), (pad_d, D-D_aug-pad_d)),
+                            mode='constant', constant_values=0)
+            label_aug = np.pad(label_aug, ((pad_h, H-H_aug-pad_h), (pad_w, W-W_aug-pad_w), (pad_d, D-D_aug-pad_d)),
+                               mode='constant', constant_values=0)
+
+    # random gamma correction (gamma sampled from [0.8, 1.2])
+    if np.random.random() < 0.5:  # 50% chance
+        gamma = np.random.uniform(gamma_range[0], gamma_range[1])
+        # apply only to MR volume, not labels
+        mr_min, mr_max = mr_aug.min(), mr_aug.max()
+        if mr_max > mr_min:
+            mr_aug = (mr_aug - mr_min) / (mr_max -
+                                          mr_min)  # normalise to [0, 1]
+            mr_aug = mr_aug ** gamma
+            mr_aug = mr_aug * (mr_max - mr_min) + mr_min  # denormalise
+
+    # random left-right flipping (flip along first spatial dimension)
+    if np.random.random() < flip_prob:
+        mr_aug = np.flip(mr_aug, axis=0)
+        label_aug = np.flip(label_aug, axis=0)
+
+    return mr_aug, label_aug

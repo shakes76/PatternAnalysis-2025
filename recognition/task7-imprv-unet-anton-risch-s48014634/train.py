@@ -7,9 +7,9 @@ from tqdm import tqdm
 import gc
 import sys
 
-from modules import UNet3D, DiceLoss
+from modules import UNet3D, DeepSupervisionDiceLoss
 from dataset import Dataset
-from utils import calc_dice_score
+from utils import calc_dice_score, augment_3d_volume
 
 # CONFIG & HYPERPARAMS ########################################################
 
@@ -48,6 +48,9 @@ def train():
     PATIENCE = 10
     MIN_DELTA = 1e-4
 
+    # data augmentation
+    USE_AUGMENTATION = True  # enable augmentation during training
+
     # checkpointing
     CHECKPOINT_DIR = Path("checkpoints")
     CHECKPOINT_DIR.mkdir(exist_ok=True)
@@ -69,6 +72,8 @@ def train():
     print(f"early stopping:")
     print(f"  patience: {PATIENCE}")
     print(f"  minimum delta: {MIN_DELTA}")
+    print(f"data augmentation:")
+    print(f"  enabled: {USE_AUGMENTATION}")
     print(f"checkpointing:")
     print(f"  checkpoint directory: {CHECKPOINT_DIR}")
     print(f"  best model path: {BEST_MODEL_PATH}")
@@ -130,13 +135,14 @@ def train():
     # count parameters
     total_params = sum(p.numel() for p in model.parameters())
     trainable_params = sum(p.numel()
-                        for p in model.parameters() if p.requires_grad)
+                           for p in model.parameters() if p.requires_grad)
     print(f"total parameters: {total_params:,}")
     print(f"trainable parameters: {trainable_params:,}")
 
     # LOSS & OPTIMISER ############################################################
 
-    criterion = DiceLoss(num_classes=NUM_CLASSES)
+    criterion = DeepSupervisionDiceLoss(num_classes=NUM_CLASSES, weights=[
+                                        1.0, 0.25, 0.25, 0.25, 0.25])
     optimiser = optim.Adam(
         model.parameters(),
         lr=LEARNING_RATE,
@@ -150,7 +156,7 @@ def train():
     )
 
     # print specs
-    print(f"loss function: DiceLoss")
+    print(f"loss function: DeepSupervisionDiceLoss")
     print(f"optimiser: Adam (lr={LEARNING_RATE}, weight_decay={WEIGHT_DECAY})")
     print(f"scheduler: ReduceLROnPlateau")
 
@@ -224,7 +230,33 @@ def train():
 
         train_bar = tqdm(
             train_loader, desc=f"Training Epoch {epoch+1}", leave=False)
-        for batch_idx, (data, target) in enumerate(train_bar):
+        for _, (data, target) in enumerate(train_bar):
+            # apply data augmentation during training
+            if USE_AUGMENTATION and model.training:
+                # convert to numpy for augmentation
+                # remove channel dim for augmentation
+                data_np = data.squeeze(1).cpu().numpy()
+                target_np = target.cpu().numpy()
+
+                # apply augmentation to each sample in batch
+                data_aug = []
+                target_aug = []
+                for i in range(data_np.shape[0]):
+                    vol_aug, label_aug = augment_3d_volume(
+                        data_np[i], target_np[i],
+                        rotation_range=15.0,
+                        scale_range=(0.9, 1.1),
+                        gamma_range=(0.8, 1.2),
+                        flip_prob=0.5,
+                        apply_prob=0.5
+                    )
+                    data_aug.append(vol_aug)
+                    target_aug.append(label_aug)
+
+                # convert back to tensors
+                data = torch.FloatTensor(np.array(data_aug)).unsqueeze(1)
+                target = torch.LongTensor(np.array(target_aug))
+
             # non_blocking=True allows overlap of data transfer with computation when using pin_memory
             data, target = data.to(device, non_blocking=True), target.to(
                 device, non_blocking=True)
@@ -293,7 +325,8 @@ def train():
         avg_val_dice = val_dice / val_batches
         val_dice_scores.append(avg_val_dice)
 
-        print(f"  train loss: {avg_train_loss:.4f}, val dice: {avg_val_dice:.4f}")
+        print(
+            f"  train loss: {avg_train_loss:.4f}, val dice: {avg_val_dice:.4f}")
 
         # learning rate scheduling
         scheduler.step(avg_val_dice)
@@ -312,7 +345,6 @@ def train():
         if patience_counter >= PATIENCE:
             print(f"\nearly stopping at epoch {epoch+1}")
             break
-
 
     # EVALUATION ##################################################################
 
@@ -361,7 +393,8 @@ def train():
     print(f"\nfinal test dice score: {final_dice:.4f}")
 
     # per-class dice scores
-    class_names = ['background', 'bladder', 'body', 'bone', 'rectum', 'prostate']
+    class_names = ['background', 'bladder',
+                   'body', 'bone', 'rectum', 'prostate']
     for i, class_name in enumerate(class_names):
         if class_dice_scores[i]:
             class_dice = np.mean(class_dice_scores[i])
@@ -378,7 +411,6 @@ def train():
     # PLOTTING ####################################################################
 
     print("\nplotting results...")
-
 
     # create plots directory
     plots_dir = Path("plots")
@@ -402,7 +434,8 @@ def train():
     plt.grid(True)
 
     plt.tight_layout()
-    plt.savefig(plots_dir / 'training_curves.png', dpi=300, bbox_inches='tight')
+    plt.savefig(plots_dir / 'training_curves.png',
+                dpi=300, bbox_inches='tight')
     plt.show()
 
     # plot per-class dice scores
@@ -424,6 +457,7 @@ def train():
     print(f"\ntraining completed!")
     print(f"best validation dice: {best_dice:.4f}")
     print(f"final test dice: {final_dice:.4f}")
+
 
 if __name__ == '__main__':
     train()
