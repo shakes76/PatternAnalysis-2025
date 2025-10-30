@@ -94,10 +94,11 @@ def train(args):
             num_classes=num_classes,
             label_smoothing=0.0,
         )
-        criterion = SoftTargetCrossEntropy()
+        train_criterion = SoftTargetCrossEntropy()
+        eval_criterion = nn.CrossEntropyLoss()
     else:
         mixup_fn = None
-        criterion = nn.CrossEntropyLoss()
+        train_criterion = eval_criterion = nn.CrossEntropyLoss()
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, args.epochs))
     scaler = GradScaler(enabled=args.amp and device.type == "cuda")
@@ -111,7 +112,7 @@ def train(args):
         train_loss, train_acc = run_train_epoch(
             model=model,
             dataloader=dataloaders["train"],
-            criterion=criterion,
+            criterion=train_criterion,
             optimizer=optimizer,
             scaler=scaler,
             device=device,
@@ -122,7 +123,7 @@ def train(args):
         val_loss, val_acc, val_subject = run_eval_epoch(
             model=model,
             dataloader=dataloaders["val"],
-            criterion=criterion,
+            criterion=eval_criterion,
             device=device,
             epoch=epoch,
         )
