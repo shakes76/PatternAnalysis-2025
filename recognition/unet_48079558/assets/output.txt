@@ -1,0 +1,150 @@
+Using MPS (Metal Performance Shaders) device
+Loading datasets
+Loading training dataset
+Loaded 9664 images from OASIS/keras_png_slices_train
+Loading validation dataset
+Loaded 1120 images from OASIS/keras_png_slices_validate
+Loading test dataset
+Loaded 544 images from OASIS/keras_png_slices_test
+
+===================
+Dataset Statistics:
+===================
+Training samples: 9664
+Validation samples: 1120
+Test samples: 544
+Number of classes: 4
+Batch size: 8
+===================
+
+Initialising Improved UNet model
+
+=================
+Starting Training
+=================
+Device: mps
+Number of epochs: 100
+Learning rate: 0.001
+Weight decay: 1e-05
+Batch size: 8
+=================
+
+Epoch 1 [Train]: 100%|██████████| 1208/1208 [26:45<00:00,  1.33s/it, loss=0.0362, dice=0.9529]
+Epoch 1 [Validation]: 100%|██████████| 140/140 [00:49<00:00,  2.82it/s, loss=0.0782, dice=0.9628]
+
+Epoch 1/100
+Train Loss: 0.0613 | Train Dice: 0.9529
+Val Loss:   0.0413 | Val Dice:   0.9628
+Learning Rate: 0.001000
+Per-class Dice (Val): ['0.9987', '0.9398', '0.9495', '0.9633']
+New best model saved, Dice: 0.9628
+------------------------------------------------------------
+Epoch 2 [Train]: 100%|██████████| 1208/1208 [27:28<00:00,  1.36s/it, loss=0.0317, dice=0.9689]
+Epoch 2 [Validation]: 100%|██████████| 140/140 [00:50<00:00,  2.78it/s, loss=0.0408, dice=0.9681]
+
+Epoch 2/100
+Train Loss: 0.0364 | Train Dice: 0.9689
+Val Loss:   0.0347 | Val Dice:   0.9681
+Learning Rate: 0.000999
+Per-class Dice (Val): ['0.9988', '0.9369', '0.9597', '0.9770']
+New best model saved, Dice: 0.9681
+------------------------------------------------------------
+Epoch 3 [Train]: 100%|██████████| 1208/1208 [28:01<00:00,  1.39s/it, loss=0.0358, dice=0.9719]
+Epoch 3 [Validation]: 100%|██████████| 140/140 [00:49<00:00,  2.81it/s, loss=0.0385, dice=0.9678]
+
+Epoch 3/100
+Train Loss: 0.0327 | Train Dice: 0.9719
+Val Loss:   0.0353 | Val Dice:   0.9678
+Learning Rate: 0.000998
+Per-class Dice (Val): ['0.9992', '0.9451', '0.9553', '0.9716']
+No improvement for 1 epochs
+------------------------------------------------------------
+Epoch 4 [Train]: 100%|██████████| 1208/1208 [26:35<00:00,  1.32s/it, loss=0.0254, dice=0.9747]
+Epoch 4 [Validation]: 100%|██████████| 140/140 [00:48<00:00,  2.86it/s, loss=0.0895, dice=0.9569]
+
+Epoch 4/100
+Train Loss: 0.0294 | Train Dice: 0.9747
+Val Loss:   0.0499 | Val Dice:   0.9569
+Learning Rate: 0.000996
+Per-class Dice (Val): ['0.9991', '0.9426', '0.9370', '0.9490']
+No improvement for 2 epochs
+------------------------------------------------------------
+Epoch 5 [Train]: 100%|██████████| 1208/1208 [26:51<00:00,  1.33s/it, loss=0.0254, dice=0.9767]
+Epoch 5 [Validation]: 100%|██████████| 140/140 [00:48<00:00,  2.87it/s, loss=0.0360, dice=0.9725]
+
+Epoch 5/100
+Train Loss: 0.0270 | Train Dice: 0.9767
+Val Loss:   0.0305 | Val Dice:   0.9725
+Learning Rate: 0.000994
+Per-class Dice (Val): ['0.9991', '0.9510', '0.9628', '0.9772']
+New best model saved, Dice: 0.9725
+------------------------------------------------------------
+Epoch 6 [Train]: 100%|██████████| 1208/1208 [26:45<00:00,  1.33s/it, loss=0.0205, dice=0.9786]
+Epoch 6 [Validation]: 100%|██████████| 140/140 [00:53<00:00,  2.62it/s, loss=0.0371, dice=0.9742]
+
+Epoch 6/100
+Train Loss: 0.0247 | Train Dice: 0.9786
+Val Loss:   0.0283 | Val Dice:   0.9742
+Learning Rate: 0.000991
+Per-class Dice (Val): ['0.9993', '0.9533', '0.9651', '0.9791']
+New best model saved, Dice: 0.9742
+------------------------------------------------------------
+Epoch 7 [Train]: 100%|██████████| 1208/1208 [27:00<00:00,  1.34s/it, loss=0.0211, dice=0.9803]
+Epoch 7 [Validation]: 100%|██████████| 140/140 [00:48<00:00,  2.90it/s, loss=0.0525, dice=0.9722]
+
+Epoch 7/100
+Train Loss: 0.0227 | Train Dice: 0.9803
+Val Loss:   0.0310 | Val Dice:   0.9722
+Learning Rate: 0.000988
+Per-class Dice (Val): ['0.9994', '0.9539', '0.9616', '0.9740']
+No improvement for 1 epochs
+------------------------------------------------------------
+Epoch 8 [Train]: 100%|██████████| 1208/1208 [26:22<00:00,  1.31s/it, loss=0.0224, dice=0.9816]
+Epoch 8 [Validation]: 100%|██████████| 140/140 [00:48<00:00,  2.86it/s, loss=0.0323, dice=0.9741]
+
+Epoch 8/100
+Train Loss: 0.0212 | Train Dice: 0.9816
+Val Loss:   0.0287 | Val Dice:   0.9741
+Learning Rate: 0.000984
+Per-class Dice (Val): ['0.9993', '0.9533', '0.9651', '0.9788']
+No improvement for 2 epochs
+------------------------------------------------------------
+Epoch 9 [Train]: 100%|██████████| 1208/1208 [26:59<00:00,  1.34s/it, loss=0.0174, dice=0.9823]
+Epoch 9 [Validation]: 100%|██████████| 140/140 [00:56<00:00,  2.47it/s, loss=0.0307, dice=0.9720]
+
+Epoch 9/100
+Train Loss: 0.0204 | Train Dice: 0.9823
+Val Loss:   0.0322 | Val Dice:   0.9720
+Learning Rate: 0.000980
+Per-class Dice (Val): ['0.9993', '0.9526', '0.9608', '0.9752']
+No improvement for 3 epochs
+------------------------------------------------------------
+Epoch 10 [Train]: 100%|██████████| 1208/1208 [27:08<00:00,  1.35s/it, loss=0.0213, dice=0.9834]
+Epoch 10 [Validation]: 100%|██████████| 140/140 [00:48<00:00,  2.88it/s, loss=0.0399, dice=0.9655]
+
+Epoch 10/100
+Train Loss: 0.0191 | Train Dice: 0.9834
+Val Loss:   0.0403 | Val Dice:   0.9655
+Learning Rate: 0.000976
+Per-class Dice (Val): ['0.9994', '0.9345', '0.9543', '0.9740']
+No improvement for 4 epochs
+------------------------------------------------------------
+Epoch 11 [Train]: 100%|██████████| 1208/1208 [26:26<00:00,  1.31s/it, loss=0.0165, dice=0.9841]
+Epoch 11 [Validation]: 100%|██████████| 140/140 [00:48<00:00,  2.88it/s, loss=0.0333, dice=0.9734]
+
+Epoch 11/100
+Train Loss: 0.0182 | Train Dice: 0.9841
+Val Loss:   0.0305 | Val Dice:   0.9734
+Learning Rate: 0.000970
+Per-class Dice (Val): ['0.9994', '0.9529', '0.9631', '0.9782']
+No improvement for 5 epochs
+------------------------------------------------------------
+Epoch 12 [Train]: 100%|██████████| 1208/1208 [26:28<00:00,  1.32s/it, loss=0.0148, dice=0.9848]
+Epoch 12 [Validation]: 100%|██████████| 140/140 [00:50<00:00,  2.77it/s, loss=0.0379, dice=0.9674]
+
+Epoch 12/100
+Train Loss: 0.0175 | Train Dice: 0.9848
+Val Loss:   0.0413 | Val Dice:   0.9674
+Learning Rate: 0.000965
+Per-class Dice (Val): ['0.9994', '0.9541', '0.9503', '0.9657']
+No improvement for 6 epochs
