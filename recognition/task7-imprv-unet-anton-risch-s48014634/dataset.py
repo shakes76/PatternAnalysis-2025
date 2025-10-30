@@ -4,6 +4,7 @@ from tqdm import tqdm
 import SimpleITK as sitk
 from pathlib import Path
 from typing import List, Tuple, Optional
+import sys
 
 
 class Dataset:
@@ -305,7 +306,7 @@ class Dataset:
             rows, cols, depth = first_case.shape
             images = np.zeros((num, rows, cols, depth), dtype=dtype)
 
-        for i, inName in enumerate(tqdm(imageNames)):
+        for i, inName in enumerate(tqdm(imageNames, file=sys.stderr, dynamic_ncols=True, mininterval=0.1)):
             niftiImage = nib.load(inName)
             if orient:
                 # convert nibabel image to simpleitk for orientation

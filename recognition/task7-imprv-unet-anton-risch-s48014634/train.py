@@ -229,7 +229,13 @@ def train():
         num_batches = 0
 
         train_bar = tqdm(
-            train_loader, desc=f"Train Epoch {epoch+1}/{NUM_EPOCHS}", leave=True)
+            train_loader, 
+            desc=f"Train Epoch {epoch+1}/{NUM_EPOCHS}", 
+            leave=True,
+            file=sys.stderr,  # write to stderr for nice terminal display
+            dynamic_ncols=True,  # adapt to terminal width
+            mininterval=0.1  # update at least every 0.1s
+        )
         for _, (data, target) in enumerate(train_bar):
             # apply data augmentation during training
             if USE_AUGMENTATION and model.training:
@@ -290,6 +296,13 @@ def train():
         # update progress bar with final average loss before moving to validation
         train_bar.set_postfix({'loss': f'{avg_train_loss:.4f} (avg)'})
         train_bar.close()
+        
+        # Write completion summary to stdout (for log file) - tqdm is on stderr
+        elapsed_time = train_bar.format_dict.get('elapsed_time', 0)
+        rate = train_bar.format_dict.get('rate', 0)
+        if elapsed_time > 0:
+            print(f"Train Epoch {epoch+1}/{NUM_EPOCHS}: {num_batches}/{num_batches} batches, "
+                  f"avg_loss={avg_train_loss:.4f}, time={elapsed_time:.1f}s, rate={rate:.2f}it/s")
 
         # VALIDATION PHASE
         model.eval()
@@ -298,7 +311,13 @@ def train():
 
         with torch.no_grad():
             validation_bar = tqdm(
-                test_loader, desc=f"Valid Epoch {epoch+1}/{NUM_EPOCHS}", leave=True)
+                test_loader, 
+                desc=f"Valid Epoch {epoch+1}/{NUM_EPOCHS}", 
+                leave=True,
+                file=sys.stderr,  # write to stderr for nice terminal display
+                dynamic_ncols=True,  # adapt to terminal width
+                mininterval=0.1  # update at least every 0.1s
+            )
             for data, target in validation_bar:
                 # non_blocking=True allows overlap of data transfer with computation when using pin_memory
                 data, target = data.to(device, non_blocking=True), target.to(
@@ -332,6 +351,13 @@ def train():
         # update progress bar with final average dice before moving to next epoch
         validation_bar.set_postfix({'dice': f'{avg_val_dice:.4f} (avg)'})
         validation_bar.close()
+        
+        # Write completion summary to stdout (for log file) - tqdm is on stderr
+        elapsed_time = validation_bar.format_dict.get('elapsed_time', 0)
+        rate = validation_bar.format_dict.get('rate', 0)
+        if elapsed_time > 0:
+            print(f"Valid Epoch {epoch+1}/{NUM_EPOCHS}: {val_batches}/{val_batches} batches, "
+                  f"avg_dice={avg_val_dice:.4f}, time={elapsed_time:.1f}s, rate={rate:.2f}it/s")
 
         print(
             f"  train loss: {avg_train_loss:.4f}, val dice: {avg_val_dice:.4f}")
