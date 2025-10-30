@@ -1,6 +1,8 @@
 import numpy as np
 import nibabel as nib
 from tqdm import tqdm
+import torch
+from torch.utils.data import Dataset, DataLoader
 
 
 def to_channels(arr: np.ndarray, dtype=np.uint8) -> np.ndarray:
@@ -89,82 +91,6 @@ def load_data_2D(imageNames, normImage=False, categorical=False, dtype=np.float3
 import os
 import glob
 from pathlib import Path
-
-
-def load_hipmri_keras_slices(base_dir='./hipmri_study_open/keras_slices_data',
-                             normImage=True,
-                             categorical=False,
-                             target_size=(128, 128)):
-    """
-    Load HipMRI Study Open dataset from pre-split keras_slices_data folders.
-    
-    The keras_slices_data directory contains:
-        - keras_slices_train/
-        - keras_slices_test/
-        - keras_slices_validate/
-    
-    Args:
-        base_dir: path to keras_slices_data directory
-        normImage: whether to normalize images
-        categorical: whether to convert to categorical/one-hot encoding
-        target_size: tuple (height, width) to resize all images (default: 128x128)
-    
-    Returns:
-        train_images, val_images, test_images
-    """
-    print("="*70)
-    print("LOADING HipMRI KERAS SLICES DATASET")
-    print("="*70)
-    print(f"Target image size: {target_size}")
-    
-    base_path = Path(base_dir)
-    
-    if not base_path.exists():
-        raise FileNotFoundError(f"Dataset directory not found: {base_path}")
-    
-    # Define folder paths
-    train_dir = base_path / 'keras_slices_train'
-    val_dir = base_path / 'keras_slices_validate'
-    test_dir = base_path / 'keras_slices_test'
-    
-    # Check if directories exist
-    for dir_path, name in [(train_dir, 'train'), (val_dir, 'validate'), (test_dir, 'test')]:
-        if not dir_path.exists():
-            raise FileNotFoundError(f"{name} directory not found: {dir_path}")
-    
-    # Get file paths from each directory
-    print("\nScanning directories...")
-    train_files = sorted(glob.glob(str(train_dir / '**/*.nii*'), recursive=True))
-    val_files = sorted(glob.glob(str(val_dir / '**/*.nii*'), recursive=True))
-    test_files = sorted(glob.glob(str(test_dir / '**/*.nii*'), recursive=True))
-    
-    print(f"  Training files:   {len(train_files)}")
-    print(f"  Validation files: {len(val_files)}")
-    print(f"  Test files:       {len(test_files)}")
-    
-    if len(train_files) == 0:
-        raise ValueError(f"No NIfTI files found in training directory: {train_dir}")
-    
-    # Load training data
-    print("\nLoading training data...")
-    train_images = load_data_2D(train_files, normImage=normImage, categorical=categorical, target_size=target_size)
-    print(f"  Training images shape: {train_images.shape}")
-    
-    # Load validation data
-    print("\nLoading validation data...")
-    val_images = load_data_2D(val_files, normImage=normImage, categorical=categorical, target_size=target_size)
-    print(f"  Validation images shape: {val_images.shape}")
-    
-    # Load test data
-    print("\nLoading test data...")
-    test_images = load_data_2D(test_files, normImage=normImage, categorical=categorical, target_size=target_size)
-    print(f"  Test images shape: {test_images.shape}")
-    
-    print("\n" + "="*70)
-    print("DATASET LOADED SUCCESSFULLY")
-    print("="*70)
-    
-    return train_images, val_images, test_images
 
 
 def load_hipmri_with_masks(base_dir='./hipmri_study_open/keras_slices_data',
@@ -275,25 +201,121 @@ def load_hipmri_with_masks(base_dir='./hipmri_study_open/keras_slices_data',
     return (train_images, train_masks), (val_images, val_masks), (test_images, test_masks)
 
 
+class HipMRIDataset(Dataset):
+    """PyTorch Dataset for HipMRI images and segmentation masks."""
+    
+    def __init__(self, images, masks):
+        """
+        Args:
+            images: numpy array of shape (N, H, W) or (N, C, H, W)
+            masks: numpy array of shape (N, H, W) or (N, C, H, W)
+        """
+        self.images = torch.from_numpy(images).float()
+        self.masks = torch.from_numpy(masks).float()
+        
+        # Ensure 4D tensors (N, C, H, W)
+        if self.images.dim() == 3:
+            self.images = self.images.unsqueeze(1)  # Add channel dimension
+        if self.masks.dim() == 3:
+            self.masks = self.masks.unsqueeze(1)
+    
+    def __len__(self):
+        return len(self.images)
+    
+    def __getitem__(self, idx):
+        return self.images[idx], self.masks[idx]
+
+
+def create_hipmri_dataloaders(base_dir='./hipmri_study_open/keras_slices_data',
+                               normImage=True,
+                               target_size=(128, 128),
+                               batch_size=32,
+                               num_workers=0,
+                               shuffle_train=True):
+    """
+    Load HipMRI data and create PyTorch DataLoaders.
+    
+    Args:
+        base_dir: Base directory containing keras_slices_* folders
+        normImage: Whether to normalize images (True) or not (False)
+        target_size: Tuple of (height, width) to resize images to
+        batch_size: Batch size for DataLoaders
+        num_workers: Number of worker processes for data loading
+        shuffle_train: Whether to shuffle training data
+    
+    Returns:
+        train_loader, val_loader, test_loader: PyTorch DataLoaders
+    """
+    # Load the data (returns tuples of (images, masks) for each split)
+    (train_imgs, train_msks), (val_imgs, val_msks), (test_imgs, test_msks) = load_hipmri_with_masks(
+        base_dir=base_dir,
+        normImage=normImage,
+        target_size=target_size
+    )
+    
+    # Create datasets
+    train_dataset = HipMRIDataset(train_imgs, train_msks)
+    val_dataset = HipMRIDataset(val_imgs, val_msks)
+    test_dataset = HipMRIDataset(test_imgs, test_msks)
+    
+    # Create dataloaders
+    train_loader = DataLoader(
+        train_dataset,
+        batch_size=batch_size,
+        shuffle=shuffle_train,
+        num_workers=num_workers,
+        pin_memory=True
+    )
+    
+    val_loader = DataLoader(
+        val_dataset,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=num_workers,
+        pin_memory=True
+    )
+    
+    test_loader = DataLoader(
+        test_dataset,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=num_workers,
+        pin_memory=True
+    )
+    
+    return train_loader, val_loader, test_loader
+
+
 # Example usage
 if __name__ == "__main__":
-    # Load HipMRI dataset with segmentation masks
+    print("="*70)
+    print("Creating HipMRI DataLoaders")
+    print("="*70)
+    
     try:
-        (train_imgs, train_masks), (val_imgs, val_masks), (test_imgs, test_masks) = load_hipmri_with_masks(
+        # Create DataLoaders
+        train_loader, val_loader, test_loader = create_hipmri_dataloaders(
             base_dir='./hipmri_study_open/keras_slices_data',
             normImage=True,
-            target_size=(128, 128)
+            target_size=(128, 128),
+            batch_size=16,
+            num_workers=0,
+            shuffle_train=True
         )
         
-        print("\nImage statistics:")
-        print(f"  Training:   min={train_imgs.min():.3f}, max={train_imgs.max():.3f}, mean={train_imgs.mean():.3f}")
-        print(f"  Validation: min={val_imgs.min():.3f}, max={val_imgs.max():.3f}, mean={val_imgs.mean():.3f}")
-        print(f"  Test:       min={test_imgs.min():.3f}, max={test_imgs.max():.3f}, mean={test_imgs.mean():.3f}")
+        print("\nDataLoader Information:")
+        print(f"  Training batches:   {len(train_loader)}")
+        print(f"  Validation batches: {len(val_loader)}")
+        print(f"  Test batches:       {len(test_loader)}")
         
-        print("\nMask statistics:")
-        print(f"  Training:   unique values={np.unique(train_masks)}, shape={train_masks.shape}")
-        print(f"  Validation: unique values={np.unique(val_masks)}, shape={val_masks.shape}")
-        print(f"  Test:       unique values={np.unique(test_masks)}, shape={test_masks.shape}")
+        # Test a batch
+        images, masks = next(iter(train_loader))
+        print(f"\nBatch shape:")
+        print(f"  Images: {images.shape}")
+        print(f"  Masks:  {masks.shape}")
+        print(f"\nBatch statistics:")
+        print(f"  Images: min={images.min():.3f}, max={images.max():.3f}, mean={images.mean():.3f}")
+        print(f"  Masks:  min={masks.min():.3f}, max={masks.max():.3f}, unique={torch.unique(masks).tolist()}")
         
     except Exception as e:
         print(f"\nError: {e}")
