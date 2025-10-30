@@ -1,6 +1,8 @@
 import torch
 import numpy as np
 from scipy.ndimage import rotate, zoom
+from scipy.ndimage import binary_erosion
+from scipy.spatial.distance import cdist
 
 
 def calc_dice_score(pred, target, num_classes, epsilon=1e-8):
@@ -123,3 +125,148 @@ def augment_3d_volume(mr_volume: np.ndarray, label_volume: np.ndarray,
         label_aug = np.flip(label_aug, axis=0)
 
     return mr_aug, label_aug
+
+
+def calc_mean_surface_distance(pred, target, num_classes, spacing=(1.68, 1.68, 1.56)):
+    """
+    calc MSD between predicted and target segmentations
+
+    Args:
+        pred: predicted labels tensor or numpy array (h, w, d) or (batch, h, w, d)
+        target: ground truth labels tensor or numpy array (h, w, d) or (batch, h, w, d)
+        num_classes: number of classes
+        spacing: voxel spacing in mm (dx, dy, dz) default from notes
+
+    Returns:
+        dict mapping class_name -> MSD value in mm
+    """
+    class_names = ['background', 'bladder',
+                   'body', 'bone', 'rectum', 'prostate']
+    msd_dict = {}
+
+    # convert to numpy if tensor
+    if isinstance(pred, torch.Tensor):
+        pred = pred.cpu().numpy()
+    if isinstance(target, torch.Tensor):
+        target = target.cpu().numpy()
+
+    # remove batch dimension if present (take first item)
+    if pred.ndim == 4:
+        pred = pred[0]
+    if target.ndim == 4:
+        target = target[0]
+
+    for class_idx in range(num_classes):
+        # create binary masks
+        pred_mask = (pred == class_idx).astype(bool)
+        target_mask = (target == class_idx).astype(bool)
+
+        # check if masks are non-empty
+        if not np.any(pred_mask) or not np.any(target_mask):
+            msd_dict[class_names[class_idx]] = np.inf
+            continue
+
+        # extract surface points by erosion
+        # surface = original mask - eroded mask
+        pred_surface = pred_mask & ~binary_erosion(pred_mask)
+        target_surface = target_mask & ~binary_erosion(target_mask)
+
+        # check if surfaces exist
+        if not np.any(pred_surface) or not np.any(target_surface):
+            msd_dict[class_names[class_idx]] = np.inf
+            continue
+
+        # get coordinates of surface points
+        pred_surface_coords = np.array(np.where(pred_surface)).T
+        target_surface_coords = np.array(np.where(target_surface)).T
+
+        # apply spacing to coordinates
+        pred_surface_coords = pred_surface_coords * np.array(spacing)
+        target_surface_coords = target_surface_coords * np.array(spacing)
+
+        # compute distance from each pred surface point to nearest target surface point
+        distances = cdist(pred_surface_coords, target_surface_coords)
+        min_distances = np.min(distances, axis=1)
+
+        # mean surface distance
+        msd = np.mean(min_distances)
+        msd_dict[class_names[class_idx]] = float(msd)
+
+    return msd_dict
+
+
+def calc_hausdorff_distance(pred, target, num_classes, spacing=(1.68, 1.68, 1.56), percentile=95):
+    """
+    calc hausdorff distance between predicted and target segmentations
+
+    Args:
+        pred: predicted labels tensor or numpy array (h, w, d) or (batch, h, w, d)
+        target: ground truth labels tensor or numpy array (h, w, d) or (batch, h, w, d)
+        num_classes: number of classes
+        spacing: voxel spacing in mm (dx, dy, dz) default from notes
+        percentile: percentile for robust hausdorff distance (default 95)
+
+    Returns:
+        dict mapping class_name -> HD value in mm
+    """
+    class_names = ['background', 'bladder',
+                   'body', 'bone', 'rectum', 'prostate']
+    hd_dict = {}
+
+    # convert to numpy if tensor
+    if isinstance(pred, torch.Tensor):
+        pred = pred.cpu().numpy()
+    if isinstance(target, torch.Tensor):
+        target = target.cpu().numpy()
+
+    # remove batch dimension if present (take first item)
+    if pred.ndim == 4:
+        pred = pred[0]
+    if target.ndim == 4:
+        target = target[0]
+
+    for class_idx in range(num_classes):
+        # create binary masks
+        pred_mask = (pred == class_idx)
+        target_mask = (target == class_idx)
+
+        # check if masks are non-empty
+        if not np.any(pred_mask) or not np.any(target_mask):
+            hd_dict[class_names[class_idx]] = np.inf
+            continue
+
+        # extract surface points by erosion (surface = mask & (not eroded_mask))
+        pred_eroded = binary_erosion(pred_mask)
+        target_eroded = binary_erosion(target_mask)
+        pred_surface = np.logical_and(pred_mask, np.logical_not(pred_eroded))
+        target_surface = np.logical_and(target_mask, np.logical_not(target_eroded))
+
+        # check if surfaces exist
+        if not np.any(pred_surface) or not np.any(target_surface):
+            hd_dict[class_names[class_idx]] = np.inf
+            continue
+
+        # get coordinates of surface points
+        pred_surface_coords = np.array(np.where(pred_surface)).T
+        target_surface_coords = np.array(np.where(target_surface)).T
+
+        # apply spacing to coordinates
+        pred_surface_coords = pred_surface_coords * np.array(spacing)
+        target_surface_coords = target_surface_coords * np.array(spacing)
+
+        # compute bidirectional distances
+        # forward: pred -> target
+        distances_forward = cdist(pred_surface_coords, target_surface_coords)
+        min_distances_forward = np.min(distances_forward, axis=1)
+        hd_forward = np.percentile(min_distances_forward, percentile)
+
+        # reverse: target -> pred
+        distances_reverse = cdist(target_surface_coords, pred_surface_coords)
+        min_distances_reverse = np.min(distances_reverse, axis=1)
+        hd_reverse = np.percentile(min_distances_reverse, percentile)
+
+        # symmetric hausdorff distance
+        hd = max(hd_forward, hd_reverse)
+        hd_dict[class_names[class_idx]] = float(hd)
+
+    return hd_dict

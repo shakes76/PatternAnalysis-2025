@@ -5,7 +5,7 @@ from pathlib import Path
 
 from modules import UNet3D
 from dataset import Dataset
-from utils import calc_dice_score
+from utils import calc_dice_score, calc_mean_surface_distance, calc_hausdorff_distance
 
 
 def load_model(checkpoint_path: str, device: torch.device,
@@ -60,7 +60,12 @@ def predict_volume(model: UNet3D, volume: torch.Tensor, device: torch.device) ->
 
     with torch.no_grad():
         # forward pass
-        output = model(volume)
+        outputs = model(volume)
+        # handle tuple outputs from deep supervision (use final output for inference)
+        if isinstance(outputs, (tuple, list)):
+            output = outputs[0]  # use final output for inference
+        else:
+            output = outputs
         probs = torch.softmax(output, dim=1)
         pred_labels = torch.argmax(probs, dim=1)
 
@@ -138,7 +143,7 @@ def visualise_prediction(mr_volume: np.ndarray, pred_labels: np.ndarray,
 
 
 def evaluate_predictions(pred_labels: torch.Tensor, true_labels: torch.Tensor,
-                         num_classes: int = 6) -> dict:
+                         num_classes: int = 6, spacing=(1.68, 1.68, 1.56)) -> dict:
     """
     calculate evaluation metrics for predictions
 
@@ -146,9 +151,11 @@ def evaluate_predictions(pred_labels: torch.Tensor, true_labels: torch.Tensor,
         pred_labels: predicted labels tensor (H, W, D) or (batch, H, W, D)
         true_labels: ground truth labels tensor (H, W, D) or (batch, H, W, D)
         num_classes: number of classes
+        spacing: voxel spacing in mm (dx, dy, dz). Default values (1.68, 1.68, 1.56) 
+                 are the average voxel size from the dataset (Dowling & Greer, 2021)
 
     Returns:
-        dictionary with dice scores per class and overall
+        dictionary with dice scores, MSD, and HD per class and overall
     """
     # ensure tensor format
     if isinstance(pred_labels, np.ndarray):
@@ -183,9 +190,17 @@ def evaluate_predictions(pred_labels: torch.Tensor, true_labels: torch.Tensor,
         else:
             class_dice_scores[class_names[class_idx]] = 0.0
 
+    # calc mean surface distance and hausdorff distance
+    msd_dict = calc_mean_surface_distance(
+        pred_labels, true_labels, num_classes, spacing)
+    hd_dict = calc_hausdorff_distance(
+        pred_labels, true_labels, num_classes, spacing)
+
     return {
         'overall_dice': overall_dice.item(),
-        'per_class_dice': class_dice_scores
+        'per_class_dice': class_dice_scores,
+        'per_class_msd': msd_dict,
+        'per_class_hd': hd_dict
     }
 
 
@@ -273,9 +288,16 @@ def main():
 
         # print results
         print(f"\noverall dice score: {results['overall_dice']:.4f}")
-        print("\nper-class dice scores:")
-        for class_name, dice in results['per_class_dice'].items():
-            print(f"  {class_name}: {dice:.4f}")
+        print("\nper-class metrics:")
+        for class_name in results['per_class_dice'].keys():
+            dice = results['per_class_dice'][class_name]
+            msd = results['per_class_msd'][class_name]
+            hd = results['per_class_hd'][class_name]
+            # handle inf values for MSD/HD
+            msd_str = f"{msd:.4f}" if msd != float('inf') else "inf"
+            hd_str = f"{hd:.4f}" if hd != float('inf') else "inf"
+            print(
+                f"  {class_name}: dice={dice:.4f}, msd={msd_str}mm, hd={hd_str}mm")
 
         # visualise predictions
         vis_path = output_dir / f"prediction_sample_{sample_idx + 1}.png"
@@ -295,11 +317,21 @@ def main():
         avg_overall = np.mean([r['overall_dice'] for r in all_results])
         print(f"\naverage overall dice: {avg_overall:.4f}")
 
-        print("\naverage per-class dice scores:")
+        print("\naverage per-class metrics:")
         for class_name in all_results[0]['per_class_dice'].keys():
             avg_dice = np.mean([r['per_class_dice'][class_name]
                                for r in all_results])
-            print(f"  {class_name}: {avg_dice:.4f}")
+            # compute average MSD/HD (skip inf values)
+            msd_values = [r['per_class_msd'][class_name] for r in all_results]
+            hd_values = [r['per_class_hd'][class_name] for r in all_results]
+            avg_msd = np.mean([v for v in msd_values if v != float('inf')]) if any(
+                v != float('inf') for v in msd_values) else float('inf')
+            avg_hd = np.mean([v for v in hd_values if v != float('inf')]) if any(
+                v != float('inf') for v in hd_values) else float('inf')
+            msd_str = f"{avg_msd:.4f}" if avg_msd != float('inf') else "inf"
+            hd_str = f"{avg_hd:.4f}" if avg_hd != float('inf') else "inf"
+            print(
+                f"  {class_name}: dice={avg_dice:.4f}, msd={msd_str}mm, hd={hd_str}mm")
 
     print("\nprediction completed!")
     print(f"visualisations saved to {output_dir}")
