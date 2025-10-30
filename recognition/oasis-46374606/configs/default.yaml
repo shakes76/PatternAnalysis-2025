@@ -4,7 +4,7 @@ device: auto  # auto|cuda|cpu|mps
 
 data:
   image_size: 256
-  normalize: none
+  normalize: zscore
   root: "."
   label_values: null
   ignore_index: 255
