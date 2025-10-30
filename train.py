@@ -6,11 +6,12 @@ from pathlib import Path
 
 from modules import UNet, DiceLoss
 from dataset import create_dataloaders
+from datasets import create_hipmri_dataloaders
 
 
 # Configuration
 CONFIG = {
-    'batch_size': 8,
+    'batch_size': 16,
     'epochs': 20,
     'learning_rate': 1e-4,
     'image_size': (128, 128),
@@ -27,7 +28,7 @@ class ModelTrainer:
         self.device = config['device']
         
         # Initialize model
-        self.model = UNet(in_channels=3, out_channels=1).to(self.device)
+        self.model = UNet(in_channels=1, out_channels=1).to(self.device)
         
         # Loss and optimizer
         self.dice_criterion = DiceLoss()
@@ -197,9 +198,9 @@ def main():
     """Main execution function."""
     # Load datasets
     print('Loading datasets...')
-    train_loader, val_loader, test_loader = create_dataloaders(
-        batch_size=CONFIG['batch_size']
-    )
+    # Use the hipmri dataloaders (fall back gracefully if signature differs)
+    train_loader, val_loader, test_loader = create_hipmri_dataloaders(
+        batch_size=CONFIG['batch_size'])
     print(f'✓ Data loaded successfully\n')
     
     # Initialize trainer

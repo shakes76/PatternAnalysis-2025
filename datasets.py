@@ -3,6 +3,8 @@ import nibabel as nib
 from tqdm import tqdm
 import torch
 from torch.utils.data import Dataset, DataLoader
+import os
+import pickle
 
 
 def to_channels(arr: np.ndarray, dtype=np.uint8) -> np.ndarray:
@@ -231,9 +233,11 @@ def create_hipmri_dataloaders(base_dir='./hipmri_study_open/keras_slices_data',
                                target_size=(128, 128),
                                batch_size=32,
                                num_workers=0,
-                               shuffle_train=True):
+                               shuffle_train=True,
+                               cache_file='./hipmri_cache.pkl',
+                               use_cache=True):
     """
-    Load HipMRI data and create PyTorch DataLoaders.
+    Load HipMRI data and create PyTorch DataLoaders with caching support.
     
     Args:
         base_dir: Base directory containing keras_slices_* folders
@@ -242,16 +246,45 @@ def create_hipmri_dataloaders(base_dir='./hipmri_study_open/keras_slices_data',
         batch_size: Batch size for DataLoaders
         num_workers: Number of worker processes for data loading
         shuffle_train: Whether to shuffle training data
+        cache_file: Path to save/load cached preprocessed data
+        use_cache: Whether to use cached data if available
     
     Returns:
         train_loader, val_loader, test_loader: PyTorch DataLoaders
     """
-    # Load the data (returns tuples of (images, masks) for each split)
-    (train_imgs, train_msks), (val_imgs, val_msks), (test_imgs, test_msks) = load_hipmri_with_masks(
-        base_dir=base_dir,
-        normImage=normImage,
-        target_size=target_size
-    )
+    # Try to load from cache
+    if use_cache and os.path.exists(cache_file):
+        print(f"Loading cached data from {cache_file}...")
+        with open(cache_file, 'rb') as f:
+            cached_data = pickle.load(f)
+        train_imgs, train_msks = cached_data['train']
+        val_imgs, val_msks = cached_data['val']
+        test_imgs, test_msks = cached_data['test']
+        print("✓ Cached data loaded successfully!")
+    else:
+        # Load the data from NIfTI files
+        print("Loading data from NIfTI files (this may take a while)...")
+        (train_imgs, train_msks), (val_imgs, val_msks), (test_imgs, test_msks) = load_hipmri_with_masks(
+            base_dir=base_dir,
+            normImage=normImage,
+            target_size=target_size
+        )
+        
+        # Save to cache for next time
+        if use_cache:
+            print(f"Saving data to cache: {cache_file}...")
+            cache_data = {
+                'train': (train_imgs, train_msks),
+                'val': (val_imgs, val_msks),
+                'test': (test_imgs, test_msks),
+                'config': {
+                    'normImage': normImage,
+                    'target_size': target_size
+                }
+            }
+            with open(cache_file, 'wb') as f:
+                pickle.dump(cache_data, f)
+            print("✓ Data cached successfully!")
     
     # Create datasets
     train_dataset = HipMRIDataset(train_imgs, train_msks)
