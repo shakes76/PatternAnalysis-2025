@@ -22,7 +22,7 @@ class Config:
     """
     def __init__(self):
         self.data_dir = 'data'
-        self.batch_size = 64
+        self.batch_size = 16
         self.num_workers = 4
 
         self.model_name = 'convnext_base'
@@ -242,21 +242,18 @@ def load_checkpoint(model, optimizer, scheduler, checkpoint_path, device):
     return start_epoch, best_acc
 
 
-def plot_and_save_history(history, output_dir: str, filename: str = 'training_curves.png'):
-    """Plot training/validation loss and accuracy, save to disk, and print ASCII bars.
+def plot_history(history, save_path: str):
+    """Plot training/validation curves and save to a PNG file.
 
     Args:
-        history (dict): Keys: 'train_loss', 'train_acc', 'val_loss', 'val_acc'.
-        output_dir (str): Directory to save the figure to.
-        filename (str): Name of the saved figure file.
+        history (dict): Contains 'train_loss', 'val_loss', 'train_acc', 'val_acc'.
+        save_path (str): Full filepath for the saved figure (PNG).
     """
     try:
-        os.makedirs(output_dir, exist_ok=True)
-
         epochs = range(1, len(history['train_loss']) + 1)
-
-        # Matplotlib figure
         plt.figure(figsize=(10, 5))
+
+        # Loss subplot
         plt.subplot(1, 2, 1)
         plt.plot(epochs, history['train_loss'], label='Train Loss')
         plt.plot(epochs, history['val_loss'], label='Val Loss')
@@ -266,6 +263,7 @@ def plot_and_save_history(history, output_dir: str, filename: str = 'training_cu
         plt.legend()
         plt.grid(alpha=0.3)
 
+        # Accuracy subplot
         plt.subplot(1, 2, 2)
         plt.plot(epochs, history['train_acc'], label='Train Acc')
         plt.plot(epochs, history['val_acc'], label='Val Acc')
@@ -275,28 +273,12 @@ def plot_and_save_history(history, output_dir: str, filename: str = 'training_cu
         plt.legend()
         plt.grid(alpha=0.3)
 
-        out_path = os.path.join(output_dir, filename)
         plt.tight_layout()
-        plt.savefig(out_path, dpi=200)
+        plt.savefig(save_path, dpi=200)
         plt.close()
-        print(f"Saved training curves to: {out_path}")
-
-        # "Funny" ASCII bars summary for quick glance
-        def bar(val, max_len=30, max_val=100.0):
-            filled = int(max(0, min(max_len, round((val / max_val) * max_len))))
-            return '█' * filled + '·' * (max_len - filled)
-
-        if len(epochs) >= 1:
-            print("\nASCII Curves (last 5 epochs):")
-            start = max(0, len(epochs) - 5)
-            for i in range(start, len(epochs)):
-                tr_acc = history['train_acc'][i]
-                va_acc = history['val_acc'][i]
-                tr_loss = history['train_loss'][i]
-                va_loss = history['val_loss'][i]
-                print(f"Ep {i+1:>3} | Acc T:{tr_acc:6.2f}% {bar(tr_acc)}  V:{va_acc:6.2f}% {bar(va_acc)} | Loss T:{tr_loss:.3f} V:{va_loss:.3f}")
-    except Exception as plot_err:
-        print(f"Warning: failed to plot history ({plot_err})")
+        print(f"Saved training curves to: {save_path}")
+    except Exception as e:
+        print(f"Warning: failed to save training curves ({e})")
 
 
 if __name__ == '__main__':
@@ -398,8 +380,9 @@ if __name__ == '__main__':
     with open(os.path.join(config.checkpoint_dir, 'training_history.json'), 'w') as f:
         json.dump(history, f, indent=2)
 
-    # Save curves and print ASCII summary
-    plot_and_save_history(history, config.checkpoint_dir)
+    # Save training curves image
+    curves_path = os.path.join(config.checkpoint_dir, 'training_curves.png')
+    plot_history(history, curves_path)
 
     print(f"\nTraining completed!")
     print(f"Best validation accuracy: {best_acc:.2f}%")
