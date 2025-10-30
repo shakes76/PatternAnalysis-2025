@@ -1,0 +1,27 @@
+model:
+  name: google/flan-t5-base
+  
+lora:
+  r: 32 # Rank of LoRA decomposition
+  alpha: 32 # Scaling factor
+  target_modules: ["q", "v"]
+  dropout: 0.05 # Dropout inside LoRA
+
+data:
+  batch_size: 16
+  eval_batch_size: 8
+  train_split_ratio: 0.8
+  max_input_length: 512
+  max_output_length: 128
+  max_grad_norm: 1.0
+  seed: 0
+
+training:
+  learning_rate: 3e-3
+  weight_decay: 0.01
+  num_epochs: 4
+
+saving_logging:
+  output_dir: ./t5flan-base-lora-results
+  logging_steps: 25
+  save_total_limit: 3
