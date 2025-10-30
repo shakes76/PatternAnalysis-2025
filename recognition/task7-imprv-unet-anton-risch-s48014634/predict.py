@@ -249,7 +249,7 @@ def main():
     all_results = []
 
     for sample_idx in range(num_samples):
-        print(f"\n--- processing sample {sample_idx + 1}/{num_samples} ---")
+        print(f"\nprocessing sample {sample_idx + 1}/{num_samples}...")
 
         # get volume and labels
         volume = test_mr[sample_idx]
@@ -290,9 +290,7 @@ def main():
 
     # calc average metrics across all samples
     if len(all_results) > 1:
-        print("\n" + "=" * 60)
-        print("average results across all samples:")
-        print("=" * 60)
+        print("\naverage results across all samples:")
 
         avg_overall = np.mean([r['overall_dice'] for r in all_results])
         print(f"\naverage overall dice: {avg_overall:.4f}")
@@ -303,10 +301,8 @@ def main():
                                for r in all_results])
             print(f"  {class_name}: {avg_dice:.4f}")
 
-    print("\n" + "=" * 60)
-    print("prediction completed!")
+    print("\nprediction completed!")
     print(f"visualisations saved to {output_dir}")
-    print("=" * 60)
 
 
 if __name__ == '__main__':
