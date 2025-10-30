@@ -1,10 +1,51 @@
+
+
 # 2D OASIS Brain Dataset Segmentation With Improved UNet
 
-The first stage I am aiming to solve the 2D OASIS brain data set with **improved UNet**. If possbile I will then try to solve the HipMRI Study/3D Data.
+The first stage I am aiming to solve the 2D OASIS brain data set with **improved UNet**. If possible I will then try to solve the HipMRI Study/3D Data.
 
 **Aims:** The goal for 2D OASIS problem should have all labels with a minimum Dice similarity coefficient of 0.9 on the test set.
 
+## Design Overview
 
+The first idea is to build up a normal UNet with all functions processed successfully as a baseline. And then make improvements on its original structure.
+
+**Architecture:**
+
+* Downsampling (encoder): `MaxPool 2×2 → Double Convolution 32→64→128→256→512`; extracts higher-level semantics and expands the effective receptive field.
+
+  * Double Convolution: `3×3 Conv → Normalization → ReLU → 3×3 Conv → Normalization → ReLU`; use `padding=1` to keep H/W unchanged and capture local patterns (input H/W ideally divisible by `16` for four pools).
+* Upsampling (decoder): `2D Transposed Convolution (2×2) → Concatenate (skip) → Double Convolution 512→256→128→64→32`; restores spatial detail while fusing encoder features (ensure skip tensors align via resize/crop if needed).
+* Bottleneck: `DoubleConv @512`; aggregates deepest context before decoding.
+* Outconv (Head): `1×1 Conv → num_classes`; outputs per-pixel logits without changing spatial resolution.
+* Inference activations: multi-class → `softmax`; binary → `sigmoid` (+ threshold).
+
+**Loss (baseline):** Cross-Entropy + Soft Dice per class, averaged.
+
+* Multi-class logits → softmax for Dice term.
+* Ignore pixels with value 255 in both CE and Dice masks.
+
+### Improvement
+
+* Residual blocks: Replace DoubleConv with a residual block which improves gradient flow and boundary consistency. (modules.py)
+* Instance Normalization: Swap BatchNorm for InstanceNorm. It makes the training process more stable. (modules.py)
+* Spatial Dropout: Add Dropout2d inside blocks to reduce overfitting in deeper stages.
+* Deep supervision: Add 1×1 heads at multiple decoder scales and upsample to full size for better gradient flow, faster convergence, improved accuracy, and a regularization effect.
+
+### src/modules.py
+Implemented a baseline 2D U-Net (encoder–decoder with skip connections).
+Implemented improvement features (Residual blocks, IN, Dropout, Deep supervision).
+
+### src/dataset.py
+Implemented train/val/test loaders that pair image–mask by filename stem, preprocess to [H × W], and normalize intensities. Labels are mapped to contiguous IDs [0..C-1] and 255 is reserved as ignore_index. Includes a self-check mode to verify pairing, label mapping, and basic stats.
+
+### src/train.py
+Runs the training/validation loop for 2D U-Net with CE + Dice and AdamW (optional AMP on CUDA). Automatically selects device (CUDA → MPS → CPU), reads YAML config, logs per-epoch metrics, and saves best.ckpt by validation min-Dice with curves plotted.
+
+### src/predict.py
+Restores the model from the training checkpoint and performs batch inference, producing semantic masks (and optional overlays). Reuses the saved config to ensure preprocessing consistency.
+
+# Project Structure
 ```
 oasis-46374606/
 ├── README.md
@@ -28,54 +69,27 @@ oasis-46374606/
 │   ├── train.py
 │   ├── predict.py
 │   ├── dataset.py
+├── curves.png (Please ignore, Only used for insertion of image into readme)
+├── summary_panel.png (Please ignore, Only used for insertion of image into readme) 
 ```
 
-After download the dataset
-## Design Overview
-The first idea is to build up a normal UNet with all functions processed successfuly as a baseline. And then make improvements on its original strucutre.
+After downloading the dataset, create a dataset folder and name it **OASIS**. (If you want to customize your own name for it, remember to update the path fields inside `configs/default.yaml`.) The `configs` folder has been created with basic configs in `default.yaml`.
 
-**Architecture:**
-- Downsampling (encoder): `MaxPool 2×2 → Double Convolution 32→64→128→256→512`; extracts higher-level semantics and expands the effective receptive field. 
-  - Double Convolution: `3×3 Conv → Normalization → ReLU → 3×3 Conv → Normalization → ReLU`; use `padding=1` to keep H/W unchanged and capture local patterns (input H/W ideally divisible by `16` for four pools). 
-- Upsampling (decoder): `2D Transposed Convolution (2×2) → Concatenate (skip) → Double Convolution 512→256→128→64→32`; restores spatial detail while fusing encoder features (ensure skip tensors align via resize/crop if needed). 
-- Bottleneck: `DoubleConv @512`; aggregates deepest context before decoding. 
-- Outconv (Head): `1×1 Conv → num_classes`; outputs per-pixel logits without changing spatial resolution. 
-- Inference activations: multi-class → `softmax`; binary → `sigmoid` (+ threshold). 
+```
+train_images: "OASIS/keras_png_slices_train"
+train_masks:  "OASIS/keras_png_slices_seg_train"
+val_images:   "OASIS/keras_png_slices_validate"
+val_masks:    "OASIS/keras_png_slices_seg_validate"
+test_images:  "OASIS/keras_png_slices_test"
+test_masks:   "OASIS/keras_png_slices_seg_test"
+```
 
-**Loss (baseline):** Cross-Entropy + Soft Dice per class, averaged.
-- Multi-class logits → softmax for Dice term.
-- Ignore pixels with value 255 in both CE and Dice masks.
-
-### Improvement
-- Residual blocks: Replace DoubleConv with a residual block which could improves its gradient flow and boundary consistency. (modules.py)
-- Instance Normalisation: Swap batchNorm for InstanceNorm. It makes training process more stable. (modules.py)
-- Spatial Dropout: Add Dropout2d inside blocks, reduce overfitting problem in deeper stage.
-- Deep supervision: Add 1x1 heads at multiple decoder scales and upsample to full size to have better gradient flow, faster convergence， improved accuracy, and regularization effect.
-
-### modules.py
-Implemented a baseline 2D U-Net (encoder–decoder with skip connections).
-Implemented improvement feature (Residual blocks, IN, Dropout, Deep supervision).
-
-
-### src/dataset.py
-Implemented a train/val/test loaders that pair image–mask by filename stem, preprocess to [H × W], and normalize intensities. Labels are mapped to contiguous IDs [0..C-1] and 255 is reserved as ignore_index. Includes a self-check mode to verify pairing, label mapping, and basic stats.
-
-
-### src/train.py
-Runs the training/validation loop for 2D U-Net with CE + Dice and AdamW (optional AMP on CUDA). Automatically selects device (CUDA → MPS → CPU), reads YAML config, logs per-epoch metrics, and saves best.ckpt by validation min-Dice with curves plotted.
-
-
-### src/predict.py
-Restores the model from the training checkpoint and performs batch inference, producing semantic masks (and optional overlays). Reuses the saved config to ensure preprocessing consistency.
-
-
-
-
-The configs fold has been created with basic configs in `default.yaml`.
+Runs a simple configuration check at the root directory (oasis-46374606) `\PatternAnalysis-2025\recognition\oasis-46374606>`
 
 Basic configuration check: `python src/train.py --config configs/default.yaml --dry-run`
 
-Except Result:
+**Expected Result:**
+
 ```bash
 Path Check:
 root: .  ->  Path exists
@@ -86,7 +100,7 @@ val_masks   : OASIS\keras_png_slices_seg_validate  ->  Exist
 test_images : OASIS\keras_png_slices_test  ->  Exist
 test_masks  : OASIS\keras_png_slices_seg_test  ->  Exist
   seed           : 44
-  device         : cuda is avaliable
+  device         : cuda is available
   img_size       : 256
   in_channels    : 1
   num_classes    : 4
@@ -164,8 +178,19 @@ Sanity checks passed. Exiting.
 ```
 
 Training: `python src/train.py --config configs/default.yaml`
+After training, at the terminal you should be able to see the result at the of end outputs.
 
-After training under direct runs/ you should see
+Example outputs
+```
+[epoch 50] seen_train=9664/9664 (100.0%) | batches=2416
+seen_val=1120/1120 (100.0%) | batches=280
+[E050] loss=0.0933 | val(mean/min)=0.9756/0.9563 | val_per_class=[1.000 0.956 0.967 0.980] | 111.0s
+[viz] curves saved to C:'your path'\PatternAnalysis-2025\recognition\oasis-46374606\runs\curves.png
+[TEST] Per-class Dice: 0.9995 0.9603 0.9643 0.9782
+[TEST] Mean Dice: 0.9756 | Min Dice: 0.9603
+```
+
+And under direct runs/ you should see
 ```
 runs/
   /best.ckpt
@@ -174,16 +199,13 @@ runs/
   /history.json
 ```
 
-You can use the command: `python src/train.py --config configs/default.yaml --test-only --ckpt runs/best.ckpt` to check the Dice, mean/min for per-class.
+Make prediction: `python src\predict.py --ckpt runs\best.ckpt --input OASIS\keras_png_slices_test --output runs\test_eval --overlay`
 
-Example output:
-```
-[info] train size=9664 | batch_size=4 | expected_train_batches=2416 (drop_last=False)
-[info]   val size=1120 | batch_size=4 | expected_val_batches=280
-Per-class Dice: 0.9989 0.9388 0.9404 0.9598
-Mean Dice: 0.9595 | Min Dice: 0.9388
-```
+Run the command above; it will save the predicted masks, colorized masks, overlays, and summary_panel.png and metrics of output result in runs\test_eval.
+
+## Training Curves
+![image](curves.png)
 
 
-
-python src\predict.py --ckpt runs\best.ckpt --input OASIS\keras_png_slices_test --output runs\preds --overlay
+## Prediction
+![image](summary_panel.png)

@@ -10,6 +10,14 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.colors import ListedColormap
+import re
+import csv
+
+# --- NIfTI support ---
+try:
+    import nibabel as nib
+except Exception:
+    nib = None
 
 def load_ckpt(ckpt_path: Path):
     """
@@ -85,15 +93,61 @@ def save_mask(mask: np.ndarray, save_path: Path):
     cv2.imwrite(str(save_path), mask.astype(np.uint8))
 
 
-def make_overlay(gray: np.ndarray, mask: np.ndarray):
+# Fixed class colors: background + three classes (BGR, OpenCV format)
+CLASS_COLORS = np.array([
+    [0, 0, 0],        # 0: background - black
+    [60, 60, 220],    # 1: red (BGR: (220,60,60) -> looks red)
+    [225, 105, 65],   # 2: blue-ish
+    [0, 215, 255],    # 3: yellow-ish
+], dtype=np.uint8)
+
+def colorize_mask_discrete(mask: np.ndarray) -> np.ndarray:
     """
-    Produce a simple color overlay for qualitative inspection.
-    - gray: uint8 grayscale image [H, W]
-    - mask: integer labels [H, W]
+    Convert an integer label map [H,W] into a color image [H,W,3] using fixed colors.
+    Safe for any small number of classes; if your classes > len(CLASS_COLORS)-1,
+    colors will repeat (you can expand the palette).
+    """
+    n = len(CLASS_COLORS)
+    idx = mask.copy()
+    idx[idx >= n] = (idx[idx >= n] % n)  # avoid out-of-range
+    return CLASS_COLORS[idx]
+
+def make_overlay(gray: np.ndarray, mask: np.ndarray, alpha: float = 0.45) -> np.ndarray:
+    """
+    Blend the grayscale image with a discrete-colored mask using fixed class colors.
     """
     gray3 = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
-    color = cv2.applyColorMap((mask * 60) % 255, cv2.COLORMAP_JET)
-    out = (0.6 * gray3 + 0.4 * color).astype(np.uint8)
+    color = colorize_mask_discrete(mask)
+    out = cv2.addWeighted(gray3, 1.0 - alpha, color, alpha, 0)
+    return out
+
+def normalize_gt_to_indices(arr: np.ndarray) -> np.ndarray:
+    """
+    Map common OASIS GT values to class indices 0..3.
+    Known patterns:
+      - {0, 63, 126, 189} -> {0,1,2,3}
+      - {0, 85, 170, 255} -> {0,1,2,3}
+      - Already {0,1,2,3} -> keep
+      - Otherwise: auto-map sorted unique (excluding 0) to 1..K
+    """
+    a = arr.astype(np.int32)
+    uniq = set(np.unique(a).tolist())
+
+    if {63,126,189}.issubset(uniq):
+        table = {0:0, 63:1, 126:2, 189:3}
+    elif {85,170,255}.issubset(uniq):
+        table = {0:0, 85:1, 170:2, 255:3}
+    elif a.max() <= 3:
+        return a.astype(np.uint8)
+    else:
+        nonzero = sorted([u for u in uniq if u != 0])
+        table = {0:0}
+        for i,u in enumerate(nonzero, start=1):
+            table[u] = i
+
+    out = np.zeros_like(a, dtype=np.uint8)
+    for src, dst in table.items():
+        out[a == src] = np.uint8(dst)
     return out
 
 
@@ -169,31 +223,64 @@ def panel_build_gt_index_from_cfg(dcfg: dict, input_path: Path):
 
 def panel_build_gt_index(gt_dir: Optional[Path]) -> Dict[str, Path]:
     """
-    Build a filename-stem -> path index for ground-truth masks.
-    Matching is done by filename stem (e.g., 'case001.png' -> 'case001').
+    Build a robust index: key -> path
+    key is parsed from name by regex (subject+slice), supports 'seg_' or 'case_' prefixes.
+    Prefer files whose name contains 'mask' over 'mask_color' or 'overlay'.
     """
     if gt_dir is None:
         return {}
-    exts = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
-    index = {}
-    for p in gt_dir.rglob("*"):
-        if p.suffix.lower() in exts:
-            index[p.stem] = p
-    return index
+    idx: Dict[str, Tuple[int, Path]] = {}  # key -> (priority, path)
 
-def panel_load_gt_mask(stem: str, gt_index: Dict[str, Path], size_hw: Tuple[int, int]) -> Optional[np.ndarray]:
+    def key_from_name(name: str) -> Optional[str]:
+        # match seg_457_slice_16 ... or case_457_slice_16 ...
+        m = re.search(r'(?:seg|case)_(\d+)_slice_(\d+)', name)
+        if not m:
+            return None
+        return f"{m.group(1)}_{m.group(2)}"  # e.g., "457_16"
+
+    for p in gt_dir.rglob("*"):
+        k = key_from_name(p.name.lower())
+        if not k:
+            continue
+        nm = p.name.lower()
+        # priority: mask(2) > mask_color(1) > overlay(0) > others(1)
+        pr = 2 if "mask" in nm and "mask_color" not in nm else (0 if "overlay" in nm else 1)
+        if k not in idx or pr > idx[k][0]:
+            idx[k] = (pr, p)
+
+    # strip priorities
+    return {k: v for k, (pr, v) in idx.items()}
+
+
+def panel_load_gt_mask(stem_or_key: str, gt_index: Dict[str, Path], size_hw: Tuple[int, int]) -> Optional[np.ndarray]:
     """
-    Load a GT mask by stem and resize to (H, W) with nearest interpolation.
-    Return None if not found.
+    Load GT by normalized key 'subject_slice' (e.g., '457_16').
+    If reading fails and file has no suffix, try '<file>.png'.
     """
-    if stem not in gt_index:
+    # accept both 'seg_457_slice_16.nii.png' stems and normalized keys
+    def key_from_any(s: str) -> Optional[str]:
+        s = s.lower()
+        m = re.search(r'(?:seg|case)_(\d+)_slice_(\d+)', s)
+        if m:
+            return f"{m.group(1)}_{m.group(2)}"
+        # already normalized form?
+        m2 = re.match(r'(\d+)_\d+', s)
+        return s if m2 else None
+
+    k = key_from_any(stem_or_key)
+    if k is None or k not in gt_index:
         return None
-    m = cv2.imread(str(gt_index[stem]), cv2.IMREAD_GRAYSCALE)
+
+    p = gt_index[k]
+    m = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
+    if m is None and p.suffix == "" and p.with_suffix(".png").exists():
+        m = cv2.imread(str(p.with_suffix(".png")), cv2.IMREAD_GRAYSCALE)
     if m is None:
         return None
     H, W = size_hw
     m = cv2.resize(m, (W, H), interpolation=cv2.INTER_NEAREST)
     return m.astype(np.uint8)
+
 
 def panel_plot_summary(samples: List[Tuple[np.ndarray, Optional[np.ndarray], np.ndarray]], save_path: Path):
     """
@@ -255,7 +342,189 @@ def panel_plot_summary(samples: List[Tuple[np.ndarray, Optional[np.ndarray], np.
     save_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(str(save_path), dpi=150, bbox_inches="tight")
     plt.close(fig)
+
+def panel_try_resolve_gt(img_path: Path, gt_dir: Optional[Path], size_hw: Tuple[int, int]) -> Optional[np.ndarray]:
+    """
+    Resolve a GT mask for a given input image by subject+slice.
+    Robust to 'seg_' vs 'case_', PNG vs NIfTI, with or without '_mask'.
+    Prefers '*mask*' if both exist. ALSO supports '.nii.png'.
+    """
+    if gt_dir is None or not Path(gt_dir).exists():
+        return None
+
+    name = img_path.name.lower()
+    # Parse subject & slice from input, e.g. seg_441_slice_0.nii.png
+    m = re.search(r'(?:seg|case)_(\d+)_slice_(\d+)', name)
+    if not m:
+        return None
+    sid, sl = m.group(1), m.group(2)
+
+    # Candidate filenames (priority: explicit mask > plain png/nii)
+    candidates = [
+        # explicit mask names
+        f"case_{sid}_slice_{sl}.nii_mask.png",
+        f"case_{sid}_slice_{sl}.nii_mask",
+        f"seg_{sid}_slice_{sl}.nii_mask.png",
+        f"seg_{sid}_slice_{sl}.nii_mask",
+        f"case_{sid}_slice_{sl}_mask.png",
+        f"seg_{sid}_slice_{sl}_mask.png",
+
+        # plain files (your actual case often is .nii.png)
+        f"seg_{sid}_slice_{sl}.nii.png",
+        f"case_{sid}_slice_{sl}.nii.png",
+        f"seg_{sid}_slice_{sl}.nii",
+        f"seg_{sid}_slice_{sl}.nii.gz",
+        f"case_{sid}_slice_{sl}.nii",
+        f"case_{sid}_slice_{sl}.nii.gz",
+
+        # fallbacks derived from the input name
+        f"{img_path.stem}_mask.png",
+        f"{img_path.stem.replace('.nii','')}_mask.png",
+    ]
+
+    # --- exact candidates ---
+    for c in candidates:
+        p = Path(gt_dir) / c
+        if p.exists() and ("mask_color" not in p.name.lower()) and ("overlay" not in p.name.lower()):
+            # read as grayscale image (PNG/JPG) or NIfTI if needed
+            if p.suffix.lower() in {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}:
+                mimg = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
+            else:
+                mimg = None
+            if mimg is None and p.suffix == "" and p.with_suffix(".png").exists():
+                mimg = cv2.imread(str(p.with_suffix(".png")), cv2.IMREAD_GRAYSCALE)
+
+            # normalize GT values to indices 0..3
+            if mimg is not None:
+                mimg = normalize_gt_to_indices(mimg)   # ★ 映射在这里
+                H, W = size_hw
+                mimg = cv2.resize(mimg, (W, H), interpolation=cv2.INTER_NEAREST)
+                # print(f"[eval] matched GT (exact): {p.name}")  # 可选调试
+                return mimg.astype(np.uint8)
+
+    # --- fuzzy search (prefer *mask*, then any .nii.png/.png) ---
+    fuzzy_patterns = [
+        f"*{sid}_slice_{sl}*mask*.png",
+        f"*{sid}_slice_{sl}*mask*",
+        f"*{sid}_slice_{sl}*.nii.png",
+        f"*{sid}_slice_{sl}*.png",
+    ]
+    for pat in fuzzy_patterns:
+        for p in Path(gt_dir).glob(pat):
+            pl = p.name.lower()
+            if "mask_color" in pl or "overlay" in pl:
+                continue
+            mimg = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
+            if mimg is not None:
+                mimg = normalize_gt_to_indices(mimg)   # ★ 映射在这里
+                H, W = size_hw
+                mimg = cv2.resize(mimg, (W, H), interpolation=cv2.INTER_NEAREST)
+                # print(f"[eval] matched GT (fuzzy): {p.name}")  # 可选调试
+                return mimg.astype(np.uint8)
+
+    return None
+
+
+
 # ======== END PANEL HELPERS ========
+def _read_label_any(p: Path) -> Optional[np.ndarray]:
+    """
+    Read a label file from either image formats (png/jpg/...) or NIfTI (.nii/.nii.gz).
+    Returns a 2D integer array or None if failed.
+    """
+    suf = p.suffix.lower()
+    if suf in {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}:
+        arr = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
+        if arr is None:
+            return None
+        return arr.astype(np.int64)
+
+    # NIfTI
+    if suf in {".nii"} or p.name.lower().endswith(".nii.gz"):
+        if nib is None:
+            raise RuntimeError(
+                f"Found NIfTI mask '{p.name}' but nibabel is not installed. "
+                f"Please run: pip install nibabel"
+            )
+        img = nib.load(str(p))
+        arr = np.asanyarray(img.get_fdata())
+        # squeeze to 2D if possible
+        if arr.ndim == 3 and arr.shape[-1] == 1:
+            arr = arr[..., 0]
+        if arr.ndim != 2:
+            # if 3D, choose first slice; OASIS slice files are usually 2D already
+            arr = arr[..., 0] if arr.ndim == 3 else np.squeeze(arr)
+        return arr.astype(np.int64)
+
+    return None
+
+def dice_from_pairs(pairs: List[Tuple[np.ndarray, np.ndarray]], num_classes: int):
+    """
+    Compute dataset-level per-class Dice from (pred, gt) pairs.
+    Return: per_class(list), mean_dice(float), min_dice(float). NaN if a class never appears.
+    """
+    eps = 1e-6
+    inter = np.zeros(num_classes, dtype=np.float64)
+    size_p = np.zeros(num_classes, dtype=np.float64)
+    size_g = np.zeros(num_classes, dtype=np.float64)
+    for pred, gt in pairs:
+        for k in range(num_classes):
+            p = (pred == k)
+            g = (gt == k)
+            inter[k] += np.logical_and(p, g).sum()
+            size_p[k] += p.sum()
+            size_g[k] += g.sum()
+    dice = []
+    for k in range(num_classes):
+        denom = size_p[k] + size_g[k]
+        if denom <= 0:
+            dice.append(np.nan)
+        else:
+            dice.append(float(2.0 * inter[k] / (denom + eps)))
+    valid = [d for d in dice if not np.isnan(d)]
+    mean_dice = float(np.mean(valid)) if len(valid) else float("nan")
+    min_dice  = float(np.min(valid))  if len(valid) else float("nan")
+    return dice, mean_dice, min_dice
+
+def write_metrics_csv(save_dir: Path, per_class: List[float], mean_dice: float, min_dice: float):
+    """
+    Save metrics to CSV: class_k,dice  + overall mean/min.
+    If 'metrics.csv' is locked (e.g., opened in Excel) or not writable,
+    fall back to a timestamped file to avoid crashing.
+    """
+    save_dir.mkdir(parents=True, exist_ok=True)
+    out_csv = save_dir / "metrics.csv"
+
+    def _write(to_path: Path):
+        with open(to_path, "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["metric", "value"])
+            for k, d in enumerate(per_class):
+                w.writerow([f"class_{k}_dice", "nan" if np.isnan(d) else f"{d:.6f}"])
+            w.writerow(["mean_dice", f"{mean_dice:.6f}"])
+            w.writerow(["min_dice",  f"{min_dice:.6f}"])
+
+    try:
+        # Guard against the rare case that 'metrics.csv' is actually a folder.
+        if out_csv.exists() and out_csv.is_dir():
+            raise PermissionError("metrics.csv exists as a directory")
+
+        _write(out_csv)
+        print(f"[eval] metrics saved to: {out_csv.resolve()}")
+
+    except PermissionError as e:
+        # Fallback to a timestamped file (common when Excel has the file open)
+        from datetime import datetime
+        alt = save_dir / f"metrics_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+        try:
+            _write(alt)
+            print(f"[eval] metrics were locked or not writable ({e}). Wrote to: {alt.resolve()}")
+        except Exception as ee:
+            print(f"[eval] failed to write metrics fallback ({ee}). Please close any app using CSV and retry.")
+    except Exception as e:
+        print(f"[eval] failed to write metrics.csv ({e}).")
+
+
 
 
 def main():
@@ -295,12 +564,23 @@ def main():
     out_dir = Path(args.output)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Build GT index automatically (best-effort) and a buffer for panel rows
-    # gt_dir = Path("/OASIS/keras_png_slices_test_masks")
-    gt_dir = panel_build_gt_index_from_cfg(dcfg, Path(args.input))
-    gt_index = panel_build_gt_index(gt_dir)
-    panel_samples: List[Tuple[np.ndarray, Optional[np.ndarray], np.ndarray]] = []
+    # Build/resolve GT dir (best-effort)
+    gt_dir = Path(args.input).with_name("keras_png_slices_seg_test")
+    print(f"[eval] using GT dir: {gt_dir}")
     
+    if (gt_dir is None) or (not gt_dir.exists()):
+        # Try common OASIS names next to the input folder
+        for nm in ["keras_png_slices_seg_test", "keras_png_slices_test_masks", "masks", "labels", "gt"]:
+            cand = Path(args.input).with_name(nm)
+            if cand.exists():
+                gt_dir = cand
+                break
+    
+    print(f"[eval] using GT dir: {gt_dir}" if gt_dir else "[eval] GT dir not found")
+    gt_index = panel_build_gt_index(gt_dir)  # may be unused but harmless
+    panel_samples: List[Tuple[np.ndarray, Optional[np.ndarray], np.ndarray]] = []
+    eval_pairs: List[Tuple[np.ndarray, np.ndarray]] = []
+
     with torch.no_grad():
         for img_path in files:
             # Preprocess -> [1, 1, H, W]
@@ -318,15 +598,19 @@ def main():
             
             # Also save a colorized mask for easier viewing (does not replace the raw label map)
             color_pred = cv2.applyColorMap((mask_np * 60) % 255, cv2.COLORMAP_JET)
-            cv2.imwrite(str(out_dir / f"{img_path.stem}_mask_color.png"), color_pred)            
-                        
-            # Collect up to N_PANEL_ROWS samples for the final summary panel
+            cv2.imwrite(str(out_dir / f"{img_path.stem}_mask_color.png"), color_pred)
+
+            # ---- GT matching (robust by subject+slice) ----
+            gt_mask_for_eval = panel_try_resolve_gt(img_path, gt_dir, (H, W))       # <<< CHANGED: use robust resolver
+            if gt_mask_for_eval is not None:
+                eval_pairs.append((mask_np, gt_mask_for_eval))
+
+            # Collect up to N_PANEL_ROWS for the summary panel
             if len(panel_samples) < max(1, N_PANEL_ROWS):
                 raw_small = cv2.imread(str(img_path), cv2.IMREAD_GRAYSCALE)
                 raw_small = cv2.resize(raw_small, (W, H), interpolation=cv2.INTER_LINEAR)
-                gt_mask = panel_load_gt_mask(img_path.stem, gt_index, (H, W)) if gt_index else None
-                panel_samples.append((raw_small, gt_mask, mask_np))
-
+                panel_samples.append((raw_small, gt_mask_for_eval, mask_np))
+            
             # Overlay (Optional)
             if args.overlay:
                 raw = cv2.imread(str(img_path), cv2.IMREAD_GRAYSCALE)
@@ -340,7 +624,17 @@ def main():
     panel_path = out_dir / "summary_panel.png"
     panel_plot_summary(panel_samples, panel_path)
     print(f"Summary panel saved to: {panel_path.resolve()}")
-
+    
+    num_classes = int(mcfg.get("num_classes", 4))
+    if len(eval_pairs) > 0:
+        per_class, mean_dice, min_dice = dice_from_pairs(eval_pairs, num_classes)
+        pretty = ", ".join([f"c{k}={('nan' if np.isnan(d) else f'{d:.4f}')}" for k, d in enumerate(per_class)])
+        print(f"[eval] per-class dice: {pretty}")
+        print(f"[eval] mean_dice={mean_dice:.4f}  min_dice={min_dice:.4f}")
+        write_metrics_csv(out_dir, per_class, mean_dice, min_dice)
+    else:
+        print("[eval] No GT matched; skip Dice evaluation. (Make sure GT dir and names align)")
+    
     if hasattr(args, "self_check") and args.self_check:
         with torch.no_grad():
             x = preprocess_gray(files[0], image_size=(H, W), normalize=normalize).to(device)
