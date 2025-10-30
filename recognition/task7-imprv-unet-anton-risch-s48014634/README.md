@@ -116,17 +116,15 @@ After running `predict.py`, you'll have:
 
 ## training
 
-### running training
-
-To train the 3D UNet model on the full dataset:
-
-```bash
-python train.py
-```
-
 ### training configuration
 
-The training script uses the following hyperparameters (configurable in `train.py`):
+**Training Environment:** The model was trained on a local PC with a single Nvidia RTX 4060 Ti GPU (16GB VRAM) and 32GB of system RAM. All hyperparameters are hardcoded in `train.py`.
+
+To see example usage of the GPU, see the following image:
+
+![GPU Usage](public/cuda-gpu-4060ti-expected-usage.png)
+
+The training script uses the following hyperparameters (configured in `train.py`):
 
 - Model configuration:
 
@@ -138,12 +136,11 @@ The training script uses the following hyperparameters (configurable in `train.p
   - Deep supervision: Auxiliary outputs at 4 decoder levels (weights: 0.25 each, final output: 1.0)
 
 - Training hyperparameters:
-
   - Batch size: 1 (due to 3D volume memory requirements)
-  - Learning rate: 1e-4 (Adam optimiser)
-  - Weight decay: 1e-5 (L2 regularisation)
-  - Number of epochs: 100
-  - Early stopping: 10 epochs of no improvement
+- Learning rate: 1e-4 (Adam optimiser)
+- Weight decay: 1e-5 (L2 regularisation)
+- Number of epochs: 100
+- Early stopping: 10 epochs of no improvement
 
 - Loss function: Deep Supervision Dice Loss (multiclass Dice loss with weighted auxiliary outputs for deep supervision - handles class imbalance and provides additional training signals)
 - Optimiser: Adam with ReduceLROnPlateau scheduler
@@ -159,6 +156,14 @@ For a quick test run to verify the pipeline works:
 2. In `train.py`, modify `INIT_FEATURES = 16` to `INIT_FEATURES = 8` (further reduce if memory is an issue, keep it base 2)
 3. Run: `python train.py`
 
+### running training
+
+All hyperparameters are hardcoded in `train.py`. To train the 3D UNet model on the full dataset, run:
+
+```bash
+python train.py
+```
+
 ### outputs
 
 After training is done, you'll find:
@@ -168,52 +173,71 @@ After training is done, you'll find:
 - Per-class evaluation: `plots/per_class_dice_*.png` (Dice score for each class)
 - Training log: `logs/train_*.txt` (detailed training log)
 
-### Baseline 3D UNet Results and Expected Performance
+### Improved 3D UNet Results
 
-The baseline 3D UNet was trained and evaluated. The model achieved strong results, summarised below:
+The Improved 3D UNet with residual connections and deep supervision was trained and evaluated. The model achieved strong results. See summary below:
 
 **Summary of Results**
 
-- **Overall Dice Score:** **0.9379** (greater than 0.7 requirement)
+- **Overall Dice Score:** 0.9383 (greater than 0.7 requirement)
 - **Per-class Dice Scores:**
-  - Background: 0.9982
-  - Bladder: 0.9885
-  - Body: 0.9262
-  - Bone: 0.9563
-  - Rectum: 0.8897
-  - Prostate: 0.8689
+  - Background: 0.9981
+  - Bladder: 0.9886
+  - Body: 0.9309
+  - Bone: 0.9564
+  - Rectum: 0.8825
+  - Prostate: 0.8732
 
-All individual classes obtained a Dice score greater than 0.7. The overall and per-class Dice coefficients ranged from 0.8689 to 0.9982, demonstrating reliable segmentation across all targets. Moreover, even the most challenging classes (e.g., prostate - which initially struggled to obtain >0.1) exceeded the 0.7 performance threshold.
+All individual classes obtained a Dice score greater than 0.7, meeting the minimum requirement. The improved architecture with residual connections and deep supervision provides enhanced gradient flow during training, enabling the network to learn more effectively at all decoder levels. Deep supervision particularly helps with identifying boundaries and small structures like the prostate. This is highlighted in the strong overall performance (93.91% average Dice score) and consistent results across all classes, with the smallest structure (prostate) achieving a Dice score of 88.51% despite class imbalance challenges.
 
 **Figure 1. Training Curves**  
- ![Training curves](public/training_curves_baseline_unet.png)
+ ![Training curves](public/improved/training_curves.png)
 
 **Figure 2. Per-class Dice Scores**  
- ![Per-class Dice scores](public/per_class_dice_baseline_unet.png)
+ ![Per-class Dice scores](public/improved/per_class_dice.png)
 
 **Detailed Training Log:**  
- [public/train_baseline_unet-2025-10-29-211539.txt](public/train_baseline_unet-2025-10-29-211539.txt)
+ [public/improved/train-2025-10-30-121801.log](public/improved/train-2025-10-30-121801.log)
 
 **Prediction Results on Test Set:**
 
-The baseline model was evaluated on 3 sample test volumes, showing consistent performance:
+The improved UNet was evaluated on the test set, showing consistent performance:
 
-- **Average Overall Dice Score:** **0.9366**
+- **Average Overall Dice Score:** 0.9391
 - **Per-class Average Dice Scores:**
-  - Background: 0.9988
-  - Bladder: 0.9896
-  - Body: 0.9262
-  - Bone: 0.9515
-  - Rectum: 0.8677
-  - Prostate: 0.8857
+  - Background: 0.9986
+  - Bladder: 0.9900
+  - Body: 0.9349
+  - Bone: 0.9524
+  - Rectum: 0.8733
+  - Prostate: 0.8851
+
+**Surface Distance Metrics:**
+
+The model was also evaluated using surface distance metrics for contour error assessment:
+
+- **Mean Surface Distance (MSD):**
+  - Background: 0.0793 mm
+  - Bladder: 0.5064 mm
+  - Body: 1.0656 mm
+  - Bone: 0.8165 mm
+  - Rectum: 1.3149 mm
+  - Prostate: 1.2676 mm
+- **Hausdorff Distance (HD95):**
+  - Background: 0.5200 mm
+  - Bladder: 2.2926 mm
+  - Body: 3.0148 mm
+  - Bone: 2.3642 mm
+  - Rectum: 5.6982 mm
+  - Prostate: 3.8000 mm
 
 **Figure 3. Sample Prediction Visualisations**  
-![Prediction Sample 1](public/baseline_unet_prediction_sample_1.png)  
-![Prediction Sample 2](public/baseline_unet_prediction_sample_2.png)  
-![Prediction Sample 3](public/baseline_unet_prediction_sample_3.png)
+![Prediction Sample 1](public/improved/prediction_sample_1.png)  
+![Prediction Sample 2](public/improved/prediction_sample_2.png)  
+![Prediction Sample 3](public/improved/prediction_sample_3.png)
 
 **Prediction Log:**  
- [public/predict_baseline_unet-2025-10-30-103601.txt](public/predict_baseline_unet-2025-10-30-103601.txt)
+ [public/improved/predict-2025-10-30-225003.log](public/improved/predict-2025-10-30-225003.log)
 
 ## requirements
 
@@ -269,10 +293,6 @@ pip install -r requirements.txt
 ├── checkpoints/               # trained model checkpoints
 ├── plots/                     # directory where plots are saved during experiments
 ├── logs/                      # directory where logs are written
-├── public/                    # files for showcase in README only
-│   ├── train_baseline_unet-*.txt
-│   ├── training_curves_baseline_unet.png
-│   └── per_class_dice_baseline_unet.png
 └── README.md
 ```
 
