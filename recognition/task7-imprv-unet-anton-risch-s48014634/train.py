@@ -40,7 +40,7 @@ def train():
     # training hyperparameters
     BATCH_SIZE = 1  # small bc 3D volume memory requirements
     LEARNING_RATE = 1e-4  # consistent with UNet paper
-    NUM_EPOCHS = 3  # max epochs - early stopping will likely stop earlier
+    NUM_EPOCHS = 100  # max epochs - early stopping will likely stop earlier
     WEIGHT_DECAY = 1e-5
 
     # early stopping
