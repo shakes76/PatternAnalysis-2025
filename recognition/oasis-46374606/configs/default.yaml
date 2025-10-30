@@ -29,7 +29,11 @@ model:
   in_channels: 1
   num_classes: 4
   base_channels: 32
-  bilinear: true
+
+  norm: instance # batch/instance
+  dropout: 0.0
+  deep_supervision: false
+
 
 train:
   epochs: 50
