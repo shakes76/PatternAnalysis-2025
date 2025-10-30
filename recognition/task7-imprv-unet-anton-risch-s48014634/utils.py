@@ -38,6 +38,9 @@ def augment_3d_volume(mr_volume: np.ndarray, label_volume: np.ndarray,
     """
     apply 3D augmentation transforms to MR volume and corresponding labels
 
+    based on suggestions created by ChatGPT for common medical image processing tasks 
+    (irregular spacing, anisotropic resolution, etc.).
+
     Args:
         mr_volume: input MR image volume (H, W, D)
         label_volume: corresponding label volume (H, W, D)
