@@ -1,5 +1,6 @@
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 # Norm
 def get_norm2d(norm: str, num_ch: int, gn_groups: int = 8):
@@ -16,7 +17,7 @@ class ResidualBlock(nn.Module):
     ResidualBlock: Conv -> IN -> ReLU -> Dropout -> Conv -> IN
     """
     def __init__(self, in_ch: int, out_ch: int,
-                 norm: str = "instance", dropout: float = 0.0, gn_groups: int = 8):
+                 norm: str = "batch", dropout: float = 0.0, gn_groups: int = 8):
         super().__init__()
         self.proj = nn.Identity() if in_ch == out_ch else nn.Conv2d(in_ch, out_ch, 1, bias=False)
         self.block = nn.Sequential(
@@ -27,6 +28,7 @@ class ResidualBlock(nn.Module):
             nn.Conv2d(out_ch, out_ch, 3, padding=1, bias=False),
             get_norm2d(norm, out_ch, gn_groups),
         )
+        
         self.act = nn.ReLU(inplace=True)
 
     def forward(self, x: torch.Tensor):
@@ -57,7 +59,7 @@ class DownSample(nn.Module):
     """
     Down sampling: MaxPooling halves space + double convolution
     """
-    def __init__(self, in_ch: int, out_ch: int, norm: str = "instance", dropout: float = 0.0, gn_groups: int = 8):
+    def __init__(self, in_ch: int, out_ch: int, norm: str = "batch", dropout: float = 0.0, gn_groups: int = 8):
         super().__init__()
         self.pool = nn.MaxPool2d(2)
         # self.conv = DoubleConv(input_channel, output_channel)
@@ -73,7 +75,7 @@ class UpSample(nn.Module):
     """
     Up sampling: Transpose, space x 2 + concat skip + double convolution
     """
-    def __init__(self, input_channel: int, output_channel: int, norm: str = "instance", dropout: float = 0.0, gn_groups: int = 8):
+    def __init__(self, input_channel: int, output_channel: int, norm: str = "batch", dropout: float = 0.0, gn_groups: int = 8):
         super().__init__()
         self.up = nn.ConvTranspose2d(input_channel, input_channel // 2, kernel_size=2, stride=2)
         # self.conv = DoubleConv(input_channel, output_channel)
@@ -121,7 +123,7 @@ class UNet(nn.Module):
         self.attn = (attn or "none").lower()
         self.deep_supervision = bool(deep_supervision)
         
-        # self.input_cov = DoubleConv(input_channel, c1)
+        # self.input_conv = DoubleConv(input_channel, c1)
         # self.down1 = DownSample(c1, c2)
         # self.down2 = DownSample(c2, c3)
         # self.down3 = DownSample(c3, c4)
@@ -133,7 +135,7 @@ class UNet(nn.Module):
         # self.up4 = UpSample(c2, c1)
         # self.output_conv = OutConv(c1, num_class)
         
-        self.input_cov = ResidualBlock(input_channel, c1, norm=norm, dropout=dropout, gn_groups=gn_groups)
+        self.input_conv = ResidualBlock(input_channel, c1, norm=norm, dropout=dropout, gn_groups=gn_groups)
         self.down1 = DownSample(c1, c2, norm=norm, dropout=dropout, gn_groups=gn_groups)
         self.down2 = DownSample(c2, c3, norm=norm, dropout=dropout, gn_groups=gn_groups)
         self.down3 = DownSample(c3, c4, norm=norm, dropout=dropout, gn_groups=gn_groups)
@@ -143,25 +145,52 @@ class UNet(nn.Module):
         self.up3 = UpSample(c3, c2, norm=norm, dropout=dropout, gn_groups=gn_groups)
         self.up4 = UpSample(c2, c1, norm=norm, dropout=dropout, gn_groups=gn_groups)
         self.output_conv = OutConv(c1, num_class)
-        
+
+        if self.deep_supervision:
+            self.aux1 = OutConv(base_channel*8, num_class)
+            self.aux2 = OutConv(base_channel*4, num_class)
+            self.aux3 = OutConv(base_channel*2, num_class)
+            
     def forward(self, x:torch.Tensor):
-        x1 = self.input_cov(x)
+        x1 = self.input_conv(x)
         x2 = self.down1(x1)
         x3 = self.down2(x2)
         x4 = self.down3(x3)
         x5 = self.down4(x4)
 
+        # x = self.up1(x5, x4)
+        # x = self.up2(x, x3)
+        # x = self.up3(x, x2)
+        # x = self.up4(x, x1)
+        # logits = self.output_conv(x)
+        # return logits 
+        
+        x  = self.up1(x5, x4); out1 = x
+        x  = self.up2(x,  x3); out2 = x
+        x  = self.up3(x,  x2); out3 = x
+        x  = self.up4(x,  x1)
+        
+        main = self.output_conv(x)
 
-        x = self.up1(x5, x4)
-        x = self.up2(x, x3)
-        x = self.up3(x, x2)
-        x = self.up4(x, x1)
-        logits = self.output_conv(x)
-        return logits 
-
+        if not self.deep_supervision:
+            return main
+        
+        def up_to_main(t):
+            return F.interpolate(t, size=main.shape[-2:], mode="bilinear", align_corners=False)
+        aux1 = up_to_main(self.aux1(out1))
+        aux2 = up_to_main(self.aux2(out2))
+        aux3 = up_to_main(self.aux3(out3))
+        return [main, aux1, aux2, aux3]
 
 if __name__ == "__main__":
-    u_net = UNet(input_channel=1, num_class=1, base_channel=16)
-    x = torch.rand(2, 1, 256, 256)
+    # u_net = UNet(input_channel=1, num_class=4, base_channel=16)
+    
+    u_net = UNet(input_channel=1, num_class=4, base_channel=16, norm="instance", dropout=0.1, deep_supervision=True)
+    
+    # x = torch.randn(2, 1, 256, 256)
+    
+    x = torch.randn(1, 1, 256, 256)
     y = u_net(x)
-    print("Input: ", x.shape, "Output: ", y.shape)
+    
+    # print("Input: ", x.shape, "Output: ", y.shape)
+    print(type(y), [t.shape for t in y])
