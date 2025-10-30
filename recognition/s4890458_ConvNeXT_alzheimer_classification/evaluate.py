@@ -6,22 +6,37 @@ import numpy as np
 from sklearn.metrics import accuracy_score, confusion_matrix
 
 from dataset import AlzheimerDataset
-from modules import create_model
+from modules import Classifier
 
 
-def load_model(checkpoint_path, device):
-    """Load a trained ConvNeXt model from checkpoint.
+def load_model(checkpoint_path, device, dropout: float = 0.5):
+    """Load a trained ConvNeXt model supporting both checkpoint formats.
 
-    Args:
-        checkpoint_path (str): Path to a saved checkpoint (.pth).
-        device (torch.device): Target device to load the model onto.
-
-    Returns:
-        nn.Module: Model in eval mode with loaded weights.
+    Handles either a full training checkpoint dict containing 'model_state_dict'
+    or a raw state_dict saved directly from the model.
     """
-    checkpoint = torch.load(checkpoint_path, map_location=device)
-    model = create_model('convnext_base', num_classes=2, pretrained=True, dropout=0.5)
-    model.load_state_dict(checkpoint['model_state_dict'])
+    # Try to load safely; fall back for older PyTorch versions
+    try:
+        obj = torch.load(checkpoint_path, map_location=device, weights_only=True)  # type: ignore[arg-type]
+    except TypeError:
+        obj = torch.load(checkpoint_path, map_location=device)
+
+    state_dict = None
+    # Case 1: full training checkpoint
+    if isinstance(obj, dict) and 'model_state_dict' in obj:
+        state_dict = obj['model_state_dict']
+    # Case 2: raw state dict saved directly
+    elif isinstance(obj, dict) and all(hasattr(v, 'device') for v in obj.values()):
+        state_dict = obj
+    else:
+        # e.g. OrderedDict or other Mapping
+        state_dict = obj
+
+    if not isinstance(state_dict, dict):
+        raise TypeError("Loaded checkpoint does not contain a valid state_dict.")
+
+    model = Classifier(num_classes=2, pretrained=False, dropout=dropout)
+    model.load_state_dict(state_dict)
     model = model.to(device)
     model.eval()
     return model
