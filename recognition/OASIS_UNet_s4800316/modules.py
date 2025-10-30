@@ -1,9 +1,19 @@
+"""UNet building blocks and model for 2D binary segmentation.
+
+This module defines a compact UNet architecture composed of reusable blocks:
+`DoubleConv`, `Down`, `Up`, and a `UNet` wrapper wired for 128x128 inputs.
+"""
+
 import torch
 import torch.nn as nn
 
 
 class DoubleConv(nn.Module):
-    """Two consecutive Conv2d -> BatchNorm2d -> ReLU blocks."""
+    """Two consecutive Conv2d -> BatchNorm2d -> ReLU blocks.
+
+    Applies two 3x3 convolutions with padding, each followed by batch
+    normalization and ReLU, preserving spatial dimensions.
+    """
 
     def __init__(self, in_channels: int, out_channels: int):
         super().__init__()
@@ -17,6 +27,14 @@ class DoubleConv(nn.Module):
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Compute forward pass.
+
+        Args:
+            x: Input tensor shaped `(B, C_in, H, W)`.
+
+        Returns:
+            Tensor shaped `(B, C_out, H, W)`.
+        """
         return self.net(x)
 
 class Down(nn.Module):
@@ -32,6 +50,11 @@ class Down(nn.Module):
         self.pool = nn.MaxPool2d(kernel_size=2, stride=2)
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Apply DoubleConv then downsample.
+
+        Returns a pair `(skip, pooled)` where `skip` is kept for the
+        decoder skip-connection and `pooled` goes deeper in the encoder.
+        """
         skip = self.conv(x)
         pooled = self.pool(skip)
         return skip, pooled
@@ -48,6 +71,11 @@ class Up(nn.Module):
         self.conv = DoubleConv(in_channels, out_channels)
 
     def forward(self, x: torch.Tensor, skip: torch.Tensor) -> torch.Tensor:
+        """Upsample, concatenate with encoder feature map, and refine.
+
+        If spatial dimensions do not match exactly (due to rounding), the
+        skip tensor is center-cropped to match the upsampled tensor.
+        """
         x = self.up(x)
         # Ensure spatial dims match (should for powers of 2 input). If not, center crop skip.
         if x.shape[-2:] != skip.shape[-2:]:
@@ -89,6 +117,14 @@ class UNet(nn.Module):
         self.outc = nn.Conv2d(64, out_channels, kernel_size=1)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Forward pass returning probabilities in [0, 1].
+
+        Args:
+            x: Input tensor `(B, in_channels, 128, 128)`.
+
+        Returns:
+            Probability map `(B, out_channels, 128, 128)` after sigmoid.
+        """
         # Encoder with skip connections (conv -> pool)
         x1, p1 = self.down1(x)    # x1: 64 @128x128, p1: @64x64
         x2, p2 = self.down2(p1)   # x2: 128 @64x64, p2: @32x32

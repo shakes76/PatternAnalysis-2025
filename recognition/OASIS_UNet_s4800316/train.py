@@ -1,3 +1,10 @@
+"""Training loop for UNet on OASIS segmentation.
+
+This script wires up dataloaders, the UNet model, optimization, and logging
+to train with a BCE+Dice loss. It also tracks validation Dice and saves the
+best-performing checkpoint, plus plots training curves.
+"""
+
 import os
 from typing import Tuple, List
 
@@ -20,6 +27,15 @@ SAVE_PATH = "./outputs/best_model.pth"
 
 
 def dice_loss(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    """Soft Dice loss computed on probabilities and binary masks.
+
+    Args:
+        pred: Probability map `(B, 1, H, W)` in [0, 1].
+        target: Binary mask `(B, 1, H, W)` in {0, 1}.
+
+    Returns:
+        Scalar tensor representing mean soft Dice loss over the batch.
+    """
     smooth = 1.0
     pred = pred.contiguous()
     target = target.contiguous()
@@ -32,7 +48,13 @@ def dice_loss(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
 
 @torch.no_grad()
 def dice_coeff(pred: torch.Tensor, target: torch.Tensor, threshold: float = 0.5) -> float:
-    """Compute Dice coefficient on binarized predictions for monitoring."""
+    """Compute Dice coefficient on binarized predictions for monitoring.
+
+    Args:
+        pred: Probability map `(B, 1, H, W)`.
+        target: Binary mask `(B, 1, H, W)`.
+        threshold: Threshold to convert probabilities to binary masks.
+    """
     pred_bin = (pred >= threshold).float()
     target = target.float()
     smooth = 1.0
@@ -47,6 +69,11 @@ def train_one_epoch(
     criterion_bce: nn.Module,
     optimizer: torch.optim.Optimizer,
 ) -> Tuple[float, float]:
+    """Train for a single epoch.
+
+    Combines BCE and soft Dice losses, logs batch metrics, and returns
+    epoch-averaged loss and Dice.
+    """
     model.train()
     running_loss: float = 0.0
     running_dice: float = 0.0
@@ -80,6 +107,10 @@ def validate(
     loader: DataLoader,
     criterion_bce: nn.Module,
 ) -> Tuple[float, float]:
+    """Evaluate on a validation or test loader.
+
+    Returns epoch-averaged BCE+Dice loss and Dice coefficient.
+    """
     model.eval()
     running_loss: float = 0.0
     running_dice: float = 0.0
@@ -111,6 +142,7 @@ def plot_curves(
     val_dices: List[float],
     save_dir: str,
 ) -> None:
+    """Plot and save training/validation loss and Dice curves."""
     os.makedirs(save_dir, exist_ok=True)
     epochs = range(1, len(train_losses) + 1)
 
@@ -134,11 +166,13 @@ def plot_curves(
     plt.legend()
     plt.tight_layout()
 
+    # Save figure alongside checkpoints for easy inspection
     fig_path = os.path.join(save_dir, "training_curves.png")
     plt.savefig(fig_path)
     plt.close()
 
 def main() -> None:
+    """Train UNet on OASIS with BCE+Dice and save the best model."""
     # Data
     train_loader, val_loader, _ = get_dataloaders(batch_size=BATCH_SIZE)
 
