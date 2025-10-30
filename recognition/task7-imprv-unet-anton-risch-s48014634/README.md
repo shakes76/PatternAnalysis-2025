@@ -77,6 +77,34 @@ test_mr, test_labels = dataset.load_images_3D(
 python test/load_data.py
 ```
 
+## prediction
+
+### running predictions
+
+To make predictions using a trained model:
+
+```bash
+python predict.py
+```
+
+This script will:
+
+1. Load the best model checkpoint from `checkpoints/unet3d_best.pth`
+2. Load test data (using the same train/test split as training)
+3. Create predictions for sample volumes
+4. Calculate Dice scores (overall and per-class)
+5. Create visualisations showing input MR images, ground truth, and predictions
+6. Save visualisations to `predictions/` directory
+
+### prediction outputs
+
+After running `predict.py`, you'll have:
+
+- Per-sample evaluations printed to the console
+- Visualisation images saved to `predictions/prediction_sample_*.png`
+  - Shows 2D slices from the 3D volume with overlay of ground truth and predictions
+  - Multiple slices to visualise segmentation quality across the volume
+
 ## training
 
 ### running training
@@ -95,15 +123,15 @@ The training script uses the following hyperparameters (configurable in `train.p
 
   - Input channels: 1 (single-channel MR images)
   - Output classes: 6 (background, bladder, body, bone, rectum, prostate)
-  - Initial features: 64 (reduce to 32 if GPU memory limited)
+  - Initial features: 16 (configurable: increase to 32 or 64 for more capacity if GPU memory allows)
 
 - Training hyperparameters:
 
-  - Batch size: 2 (due to 3D volume memory requirements)
+  - Batch size: 1 (due to 3D volume memory requirements)
   - Learning rate: 1e-4 (Adam optimiser)
   - Weight decay: 1e-5 (L2 regularisation)
   - Number of epochs: 100
-  - Early stopping: 15 epochs of no improvement
+  - Early stopping: 10 epochs of no improvement
 
 - Loss function: multiclass Dice Loss (handles class imbalance)
 - Optimiser: Adam with ReduceLROnPlateau scheduler
@@ -114,7 +142,7 @@ The training script uses the following hyperparameters (configurable in `train.p
 For a quick test run to verify the pipeline works:
 
 1. In `train.py`, modify `NUM_EPOCHS = 100` to `NUM_EPOCHS = 3`
-2. In `train.py`, modify `INIT_FEATURES = 64` to `INIT_FEATURES = 32`
+2. In `train.py`, modify `INIT_FEATURES = 16` to `INIT_FEATURES = 8` (further reduce if memory is an issue, keep it base 2)
 3. Run: `python train.py`
 
 ### outputs
@@ -122,14 +150,35 @@ For a quick test run to verify the pipeline works:
 After training is done, you'll find:
 
 - Model checkpoint: `checkpoints/unet3d_best.pth` (best model based on validation Dice)
-- Training plots: `plots/training_curves.png` (loss and Dice score over epochs)
-- Per-class evaluation: `plots/per_class_dice.png` (Dice score for each class)
+- Training plots: `plots/training_curves_*.png` (loss and Dice score over epochs)
+- Per-class evaluation: `plots/per_class_dice_*.png` (Dice score for each class)
+- Training log: `logs/train_*.txt` (detailed training log)
 
-### expected performance
+### Baseline 3D UNet Results and Expected Performance
 
-The model should (hopefully) achieve:
+The baseline 3D UNet was trained and evaluated. The model achieved strong results, summarised below:
 
-- Minimum target: Dice coefficient >= 0.7 for all classes
+**Summary of Results**
+
+- **Overall Dice Score:** **0.9379** (greater than 0.7 requirement)
+- **Per-class Dice Scores:**
+  - Background: 0.9982
+  - Bladder: 0.9885
+  - Body: 0.9262
+  - Bone: 0.9563
+  - Rectum: 0.8897
+  - Prostate: 0.8689
+
+All individual classes obtained a Dice score greater than 0.7. The overall and per-class Dice coefficients ranged from 0.8689 to 0.9982, demonstrating reliable segmentation across all targets. Moreover, even the most challenging classes (e.g., prostate - which initially struggled to obtain >0.1) exceeded the 0.7 performance threshold.
+
+**Figure 1. Training Curves**  
+ ![Training curves](public/training_curves_baseline_unet.png)
+
+**Figure 2. Per-class Dice Scores**  
+ ![Per-class Dice scores](public/per_class_dice_baseline_unet.png)
+
+**Detailed Training Log:**  
+ [public/train_baseline_unet-2025-10-29-211539.txt](public/train_baseline_unet-2025-10-29-211539.txt)
 
 ## requirements
 
@@ -175,8 +224,15 @@ pip install -r requirements.txt
 ├── dataset.py                 # data loading and preprocessing
 ├── modules.py                 # 3D improved UNet
 ├── train.py                   # training script
-├── predict.py                 # prediction script
-├── utils.py                   # utility stuff lives here
+├── predict.py                 # prediction script for inference and visualisation
+├── utils.py                   # utility functions (dice score calculation)
+├── checkpoints/               # trained model checkpoints
+├── plots/                     # directory where plots are saved during experiments
+├── logs/                      # directory where logs are written
+├── public/                    # files for showcase in README only
+│   ├── train_baseline_unet-*.txt
+│   ├── training_curves_baseline_unet.png
+│   └── per_class_dice_baseline_unet.png
 └── README.md
 ```
 
