@@ -88,7 +88,12 @@ def train(args):
         drop_path=args.drop_path,
     ).to(device)
     if args.mixup_alpha > 0:
-        mixup_fn = Mixup(alpha=args.mixup_alpha, num_classes=num_classes)
+        mixup_fn = Mixup(
+            mixup_alpha=args.mixup_alpha,
+            cutmix_alpha=0.0,
+            num_classes=num_classes,
+            label_smoothing=0.0,
+        )
         criterion = SoftTargetCrossEntropy()
     else:
         mixup_fn = None
