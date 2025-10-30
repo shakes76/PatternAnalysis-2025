@@ -1,0 +1,27 @@
+Using device: cuda
+Found 211 image–label pairs.
+Detected 6 unique label classes: [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
+Saved visualization to runs/Custom_UNet3D/prediction_V027_Week3_LFOV.nii.png
+Saved visualization to runs/Custom_UNet3D/prediction_V027_Week4_LFOV.nii.png
+Saved visualization to runs/Custom_UNet3D/prediction_V027_Week5_LFOV.nii.png
+Saved visualization to runs/Custom_UNet3D/prediction_V027_Week6_LFOV.nii.png
+Saved visualization to runs/Custom_UNet3D/prediction_V027_Week7_LFOV.nii.png
+Saved visualization to runs/Custom_UNet3D/prediction_W012_Week0_LFOV.nii.png
+Saved visualization to runs/Custom_UNet3D/prediction_W012_Week1_LFOV.nii.png
+Saved visualization to runs/Custom_UNet3D/prediction_W012_Week2_LFOV.nii.png
+Saved visualization to runs/Custom_UNet3D/prediction_W012_Week3_LFOV.nii.png
+Saved visualization to runs/Custom_UNet3D/prediction_W012_Week4_LFOV.nii.png
+Saved visualization to runs/Custom_UNet3D/prediction_W012_Week5_LFOV.nii.png
+Saved visualization to runs/Custom_UNet3D/prediction_W012_Week6_LFOV.nii.png
+Saved visualization to runs/Custom_UNet3D/prediction_W012_Week7_LFOV.nii.png
+Saved visualization to runs/Custom_UNet3D/prediction_W029_Week0_LFOV.nii.png
+Saved visualization to runs/Custom_UNet3D/prediction_W029_Week1_LFOV.nii.png
+Saved visualization to runs/Custom_UNet3D/prediction_W029_Week2_LFOV.nii.png
+Saved visualization to runs/Custom_UNet3D/prediction_W029_Week3_LFOV.nii.png
+Saved visualization to runs/Custom_UNet3D/prediction_W029_Week4_LFOV.nii.png
+Saved visualization to runs/Custom_UNet3D/prediction_W029_Week5_LFOV.nii.png
+Saved visualization to runs/Custom_UNet3D/prediction_W029_Week6_LFOV.nii.png
+Saved visualization to runs/Custom_UNet3D/prediction_W029_Week7_LFOV.nii.png
+Saved visualization to runs/Custom_UNet3D/prediction_W041_Week0_LFOV.nii.png
+
+Completed generating predictions for 22 test images.
