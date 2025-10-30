@@ -31,8 +31,8 @@ def parse_args():
     parser.add_argument("--num-classes", type=int, default=None)
     parser.add_argument("--label-map", type=str, default="NC:0,AD:1")
     parser.add_argument("--image-size", type=int, default=224)
-    parser.add_argument("--dropout", type=float, default=0.1)
-    parser.add_argument("--drop-path", type=float, default=0.2)
+    parser.add_argument("--dropout", type=float, default=0.05)
+    parser.add_argument("--drop-path", type=float, default=0.1)
     return parser.parse_args()
 
 
