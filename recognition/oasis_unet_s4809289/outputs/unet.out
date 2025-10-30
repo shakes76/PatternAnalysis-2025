@@ -1,0 +1,36 @@
+Data preprocessing started.
+Using device: cuda
+Data preprocessing complete.
+Data loaded successfully.
+Training started...
+Epoch 1/20  |  Train Loss: 0.2070 | Val Loss: 0.0594 | Dice Coeff: 0.7930
+Epoch 2/20  |  Train Loss: 0.0491 | Val Loss: 0.0251 | Dice Coeff: 0.9509
+Epoch 3/20  |  Train Loss: 0.0298 | Val Loss: 0.0195 | Dice Coeff: 0.9702
+Epoch 4/20  |  Train Loss: 0.0243 | Val Loss: 0.0185 | Dice Coeff: 0.9757
+Epoch 5/20  |  Train Loss: 0.0220 | Val Loss: 0.0170 | Dice Coeff: 0.9780
+Prediction After Epoch 5
+Epoch 6/20  |  Train Loss: 0.0207 | Val Loss: 0.0193 | Dice Coeff: 0.9793
+Epoch 7/20  |  Train Loss: 0.0200 | Val Loss: 0.0150 | Dice Coeff: 0.9800
+Epoch 8/20  |  Train Loss: 0.0193 | Val Loss: 0.0144 | Dice Coeff: 0.9807
+Epoch 9/20  |  Train Loss: 0.0189 | Val Loss: 0.0145 | Dice Coeff: 0.9811
+Epoch 10/20  |  Train Loss: 0.0184 | Val Loss: 0.0144 | Dice Coeff: 0.9816
+Prediction After Epoch 10
+Epoch 11/20  |  Train Loss: 0.0181 | Val Loss: 0.0142 | Dice Coeff: 0.9819
+Epoch 12/20  |  Train Loss: 0.0176 | Val Loss: 0.0148 | Dice Coeff: 0.9824
+Epoch 13/20  |  Train Loss: 0.0174 | Val Loss: 0.0138 | Dice Coeff: 0.9826
+Epoch 14/20  |  Train Loss: 0.0172 | Val Loss: 0.0137 | Dice Coeff: 0.9828
+Epoch 15/20  |  Train Loss: 0.0169 | Val Loss: 0.0133 | Dice Coeff: 0.9831
+Prediction After Epoch 15
+Epoch 16/20  |  Train Loss: 0.0167 | Val Loss: 0.0133 | Dice Coeff: 0.9833
+Epoch 17/20  |  Train Loss: 0.0166 | Val Loss: 0.0132 | Dice Coeff: 0.9834
+Epoch 18/20  |  Train Loss: 0.0163 | Val Loss: 0.0135 | Dice Coeff: 0.9837
+Epoch 19/20  |  Train Loss: 0.0162 | Val Loss: 0.0131 | Dice Coeff: 0.9838
+Epoch 20/20  |  Train Loss: 0.0160 | Val Loss: 0.0136 | Dice Coeff: 0.9840
+Prediction After Epoch 20
+Training model complete.
+Training complete.
+Running model on test set...
+Average Test Dice Loss: 0.0146
+Average Test Dice Coefficient: 0.9854
+Visualizing predictions on test samples...
+Script complete.
