@@ -1,3 +1,5 @@
+"""Dataset helpers for the ADNI JPEG recognition task."""
+
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -26,6 +28,7 @@ class SliceEntry:
 
 
 def load_splits(path: Path) -> Dict[str, List[Dict[str, str]]]:
+    """Load the split manifest and verify the expected keys and fields exist."""
     with path.open("r", encoding="utf-8") as handle:
         data = json.load(handle)
 
@@ -34,7 +37,7 @@ def load_splits(path: Path) -> Dict[str, List[Dict[str, str]]]:
     if missing_keys:
         raise ValueError(f"Splits file missing keys: {sorted(missing_keys)}")
 
-    normalized: Dict[str, List[Dict[str, str]]] = {}
+    normalised: Dict[str, List[Dict[str, str]]] = {}
     for split_name in required_keys:
         items = data[split_name]
         if not isinstance(items, list):
@@ -58,12 +61,15 @@ def load_splits(path: Path) -> Dict[str, List[Dict[str, str]]]:
                     "slices": [str(slc) for slc in slices],
                 }
             )
-        normalized[split_name] = processed
+        # Normalise the JSON so downstream code can rely on consistent keys.
+        normalised[split_name] = processed
 
-    return normalized
+    return normalised
 
 
 class AdniSlicesDataset(Dataset):
+    """Dataset for slice-level training while retaining subject metadata."""
+
     def __init__(
         self,
         root: Path,
@@ -75,6 +81,7 @@ class AdniSlicesDataset(Dataset):
         slice_axis: int = 2,
         slice_fraction: Sequence[float] = (0.2, 0.8),
     ):
+        """Initialise the dataset for a specific split using the split manifest."""
         self.root = Path(root)
         self.splits_file = Path(splits_file)
         self.split = split
@@ -93,6 +100,7 @@ class AdniSlicesDataset(Dataset):
         self.slice_entries: List[SliceEntry] = self._expand_slices()
 
     def _build_index(self) -> List[SubjectEntry]:
+        """Resolve raw json entries into ``SubjectEntry`` records."""
         entries: List[SubjectEntry] = []
         for item in self._raw_entries:
             label_str = item["label"]
@@ -104,6 +112,7 @@ class AdniSlicesDataset(Dataset):
                 raise FileNotFoundError(
                     f"Missing slice files for subject {item['id']}: {missing[:3]}"
                 )
+            # Capture subject metadata once so we do not recompute it for every slice
             entries.append(
                 SubjectEntry(
                     subject_id=item["id"],
@@ -116,6 +125,11 @@ class AdniSlicesDataset(Dataset):
         return entries
 
     def _expand_slices(self) -> List[SliceEntry]:
+        """Fan out subject entries into per-slice records.
+
+        We keep hold of the parent ``SubjectEntry`` so downstream code can still
+        aggregate predictions back up to subject level.
+        """
         slices: List[SliceEntry] = []
         for subject in self.subjects:
             total = len(subject.slice_paths)
@@ -126,19 +140,23 @@ class AdniSlicesDataset(Dataset):
             if start >= end:
                 start, end = 0, total
             for idx in range(start, end):
+                # Each SliceEntry keeps a handle to its SubjectEntry for later aggregation
                 slices.append(SliceEntry(subject=subject, slice_path=subject.slice_paths[idx]))
         if not slices:
             raise RuntimeError(f"No slices generated for split '{self.split}'.")
         return slices
 
     def __len__(self):
+        """Number of slices served by this dataset."""
         return len(self.slice_entries)
 
     def __getitem__(self, index):
+        """Return a single slice as a float tensor plus the subject label."""
         entry = self.slice_entries[index]
         img = read_image(str(entry.slice_path))
         img = img.to(torch.float32) / 255.0
         if img.shape[0] == 1:
+            # Many slices are single-channel; replicate them so ConvNeXt is happy.
             img = img.repeat(3, 1, 1)
         if self.transform:
             img = self.transform(img)
@@ -153,6 +171,12 @@ IMAGENET_STD = [0.229, 0.224, 0.225]
 
 
 def build_transforms(image_size: int = 224):
+    """Return a small bundle of image transforms for train/val/test.
+
+    The train pipeline adds light noise and random erasing. Keeps the
+    augmentations modest so we do not wipe out subtle pathology.
+    """
+
     class AdditiveGaussianNoise:
         def __init__(self, mean: float = 0.0, std: float = 0.01):
             self.mean = mean
@@ -169,6 +193,7 @@ def build_transforms(image_size: int = 224):
             T.RandomVerticalFlip(),
             T.RandomRotation(10),
             T.ColorJitter(brightness=0.1, contrast=0.1),
+            # Light noise and erasing help the model focus on anatomy rather than scanner
             T.RandomApply([AdditiveGaussianNoise(std=0.01)], p=0.15),
             T.RandomErasing(p=0.15, scale=(0.02, 0.2), ratio=(0.3, 3.3), value=0.0),
             T.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
@@ -195,6 +220,12 @@ def build_dataloaders(
     slice_fraction: Sequence[float] = (0.2, 0.8),
     oversample: bool = True,
 ):
+    """Construct dataloaders for each split.
+
+    Handles simple class balancing for the training loader – handy when AD is a
+    tad under-represented in the slice dump. Validation/test are left alone to
+    reflect the raw distribution.
+    """
     data_root = Path(data_root)
     splits_file = Path(splits_file)
     if transforms is None:
@@ -225,6 +256,7 @@ def build_dataloaders(
                 num_samples=len(sample_weights),
                 replacement=True,
             )
+            # Keeps the minority class from being drowned out by healthy scans.
             loaders[split] = DataLoader(
                 dataset,
                 batch_size=batch_size,

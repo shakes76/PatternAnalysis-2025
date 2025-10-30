@@ -1,3 +1,5 @@
+"""Utility to build subject-level train/validation/test splits for ADNI."""
+
 import argparse
 import json
 import random
@@ -11,6 +13,7 @@ except ImportError:
 
 
 def parse_args():
+    """Parse CLI arguments for the split generator."""
     parser = argparse.ArgumentParser(description="Create subject-level train/val/test splits.")
     parser.add_argument("--subjects-root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -23,6 +26,7 @@ def parse_args():
 
 
 def parse_label_map(spec: str) -> Dict[str, int]:
+    """Convert a comma separated label mapping string into a dictionary."""
     mapping = {}
     for pair in spec.split(","):
         key, value = pair.split(":")
@@ -31,6 +35,7 @@ def parse_label_map(spec: str) -> Dict[str, int]:
 
 
 def collect_subjects(root: Path, label_map: Dict[str, int], extension: str) -> List[Dict[str, str]]:
+    """Collect subject entries by scanning the label folders for matching files."""
     entries = []
     for label in label_map:
         label_dir = root / label
@@ -46,6 +51,7 @@ def collect_subjects(root: Path, label_map: Dict[str, int], extension: str) -> L
 
 
 def stratified_split(entries, val_ratio, test_ratio, seed):
+    """Split entries into train/validation/test with class balance preserved."""
     labels = [item["label"] for item in entries]
     if train_test_split is None:
         random.seed(seed)
@@ -62,6 +68,7 @@ def stratified_split(entries, val_ratio, test_ratio, seed):
         train = entries[test_count + val_count:]
         return train, val, test
 
+    # scikit-learn branch: keep the standard stratified split for reproducibility.
     temp, test = train_test_split(
         entries,
         test_size=test_ratio,

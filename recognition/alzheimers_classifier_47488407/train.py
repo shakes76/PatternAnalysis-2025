@@ -1,3 +1,5 @@
+"""Training entry point for the ADNI ConvNeXt classifier."""
+
 import argparse
 import json
 import random
@@ -18,6 +20,7 @@ from .modules import build_model
 
 
 def parse_args():
+    """Parse command line arguments for the training script."""
     parser = argparse.ArgumentParser(description="Train ConvNeXt-based ADNI classifier.")
     parser.add_argument("--data-root", type=str, required=True)
     parser.add_argument("--splits", type=str, required=True)
@@ -43,6 +46,7 @@ def parse_args():
 
 
 def set_seed(seed):
+    """Seed Python, NumPy and Torch RNGs for reproducible runs."""
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -51,6 +55,7 @@ def set_seed(seed):
 
 
 def resolve_device(preference):
+    """Return a valid torch.device, falling back to CPU if CUDA is unavailable."""
     candidate = torch.device(preference if torch.cuda.is_available() else "cpu")
     if candidate.type == "cuda":
         return candidate
@@ -58,6 +63,7 @@ def resolve_device(preference):
 
 
 def parse_label_map(spec: str):
+    """Convert a comma separated label map into a dictionary."""
     mapping = {}
     for pair in spec.split(","):
         key, value = pair.split(":")
@@ -66,6 +72,7 @@ def parse_label_map(spec: str):
 
 
 def train(args):
+    """Main training loop: dataloaders, optimisation, evaluation and logging."""
     set_seed(args.seed)
     device = resolve_device(args.device)
     output_dir = Path(args.output_dir)
@@ -100,6 +107,7 @@ def train(args):
     else:
         criterion = nn.CrossEntropyLoss()
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    # Cosine schedule keeps the learning rate smooth across long runs.
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, args.epochs))
     scaler = GradScaler(enabled=args.amp and device.type == "cuda")
     writer = SummaryWriter(log_dir=str(output_dir / "tensorboard"))
@@ -228,6 +236,7 @@ def run_train_epoch(
     epoch,
     use_amp,
 ):
+    """Run one training epoch and return average loss and accuracy."""
     model.train()
     total_loss = 0.0
     total_correct = 0
@@ -237,6 +246,7 @@ def run_train_epoch(
         inputs = inputs.to(device, non_blocking=True)
         targets = targets.to(device, non_blocking=True)
 
+        # Zero gradients before the forward/backward pass.
         optimizer.zero_grad(set_to_none=True)
 
         with autocast(enabled=use_amp):
@@ -268,6 +278,7 @@ def run_eval_epoch(
     device,
     epoch,
 ):
+    """Evaluate the model and return loss, accuracy and subject-level metrics."""
     model.eval()
     total_loss = 0.0
     total_correct = 0
@@ -306,6 +317,7 @@ def run_eval_epoch(
 
 
 def aggregate_subject_predictions(dataset, probabilities):
+    """Aggregate slice predictions into subject-level accuracies."""
     if len(probabilities) != len(dataset.slice_entries):
         raise ValueError("Probability array length does not match dataset slices.")
 
@@ -335,6 +347,7 @@ def aggregate_subject_predictions(dataset, probabilities):
 
 
 def build_checkpoint_state(model, optimizer, scheduler, scaler, epoch, best_val_subject_acc):
+    """Collect state required to resume training later."""
     return {
         "epoch": epoch,
         "model_state": model.state_dict(),
@@ -346,6 +359,7 @@ def build_checkpoint_state(model, optimizer, scheduler, scaler, epoch, best_val_
 
 
 def plot_training_curves(history, output_dir: Path):
+    """Write loss and accuracy plots to disk for quick inspection."""
     if not history:
         return
 

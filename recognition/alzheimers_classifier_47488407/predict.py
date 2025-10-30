@@ -1,3 +1,5 @@
+"""Command line inference helper for ConvNeXt ADNI checkpoints."""
+
 import argparse
 import json
 from collections import defaultdict
@@ -13,6 +15,7 @@ from .modules import build_model
 
 
 def parse_args():
+    """Parse CLI arguments for inference."""
     parser = argparse.ArgumentParser(description="Run inference with trained ADNI ConvNeXt model.")
     parser.add_argument("--input-path", type=Path, required=True)
     parser.add_argument("--checkpoint", type=Path, required=True)
@@ -26,10 +29,12 @@ def parse_args():
 
 
 def resolve_device(name):
+    """Return a usable torch device based on user preference and availability."""
     return torch.device(name if torch.cuda.is_available() else "cpu")
 
 
 def parse_label_map(mapping: str):
+    """Convert a comma separated label map string into a dictionary."""
     result = {}
     for part in mapping.split(","):
         key, value = part.split(":")
@@ -38,6 +43,7 @@ def parse_label_map(mapping: str):
 
 
 def load_checkpoint(path, device):
+    """Load a checkpoint file and normalise the structure."""
     state = torch.load(path, map_location=device)
     if "model_state" in state:
         return state
@@ -45,6 +51,7 @@ def load_checkpoint(path, device):
 
 
 def prepare_model(args, device, label_map):
+    """Instantiate and load the model ready for evaluation."""
     checkpoint = load_checkpoint(args.checkpoint, device)
     model = build_model(model_name=args.model_name, num_classes=len(label_map))
     model.load_state_dict(checkpoint["model_state"])
@@ -54,6 +61,7 @@ def prepare_model(args, device, label_map):
 
 
 def gather_subjects(root: Path, label_map: Dict[str, int], assume_label: Optional[str]):
+    """Collect JPEG paths for each subject under the provided root directory."""
     subjects = defaultdict(lambda: {"paths": [], "label": None})
 
     if root.is_file():
@@ -91,6 +99,7 @@ def gather_subjects(root: Path, label_map: Dict[str, int], assume_label: Optiona
 
 
 def run_inference(args):
+    """Execute slice-level inference and aggregate per subject."""
     device = resolve_device(args.device)
     label_map = parse_label_map(args.label_map)
     transforms = build_transforms(args.image_size)
@@ -105,6 +114,7 @@ def run_inference(args):
         for path in info["paths"]:
             img = read_image(str(path)).to(torch.float32) / 255.0
             if img.shape[0] == 1:
+                # Expand grayscale slices to match the model's expected input format.
                 img = img.repeat(3, 1, 1)
             tensors.append(transform(img).unsqueeze(0))
 
@@ -136,6 +146,7 @@ def run_inference(args):
 
 
 def summarize_subject_probabilities(probabilities, label_name, label_map):
+    """Summarise slice probabilities into a single subject prediction."""
     mean_score = np.mean(probabilities, axis=0)
     prediction = int(np.argmax(mean_score))
     idx_to_label = {v: k for k, v in label_map.items()}
@@ -152,6 +163,7 @@ def summarize_subject_probabilities(probabilities, label_name, label_map):
 
 
 def main():
+    """Entry point for the CLI."""
     args = parse_args()
     run_inference(args)
 
