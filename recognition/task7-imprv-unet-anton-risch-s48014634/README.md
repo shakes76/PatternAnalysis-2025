@@ -7,9 +7,7 @@ date: 2025-10-31
 
 ## about
 
-This project implements a 3D improved UNet architecture for prostate segmentation using MR images. The goal is to get a minimum Dice similarity coefficient of 0.7 on the test set for prostate segmentation tasks.
-
-The implementation focuses on 3D medical image processing with proper data preprocessing, normalisation, and orientation correction to handle MR images retrieved from different protocols and scanners.
+This project implements a 3D improved UNet architecture for multi-class segmentation of pelvic MR images from the HipMRI Study. The model segments 6 anatomical structures (background, bladder, body, bone, rectum, and prostate), with prostate as the primary target. The goal is to achieve a minimum Dice similarity score of 0.7 for all labels on the test set. The implementation includes proper data preprocessing, normalisation, and orientation correction to handle MR images from different protocols and scanners.
 
 ## dataset and preprocessing
 
@@ -17,6 +15,7 @@ The implementation focuses on 3D medical image processing with proper data prepr
 
 - nifti files (.nii.gz) containing 3D MR volumes and corresponding labels
 - volume dimensions of 256×256×128 (height x width x dim)
+- average voxel spacing of approximately 1.68 × 1.68 × 1.56 mm (used for surface distance metrics, Dowling & Greer, 2021)
 - total samples of 211 volumes across 38 unique cases
 - data split of 163 training volumes (77% of 211), 48 test volumes (23% of 211)
 
@@ -92,7 +91,10 @@ This script will:
 1. Load the best model checkpoint from `checkpoints/unet3d_best.pth`
 2. Load test data (using the same train/test split as training)
 3. Create predictions for sample volumes
-4. Calculate Dice scores (overall and per-class)
+4. Calculate evaluation metrics:
+   - Dice Similarity Coefficient (DSC): volume overlap
+   - Mean Surface Distance (MSD): average distance between segmentation surfaces
+   - Hausdorff Distance (HD): maximum distance between segmentation boundaries (with 95th percentile)
 5. Create visualisations showing input MR images, ground truth, and predictions
 6. Save visualisations to `predictions/` directory
 
@@ -121,9 +123,12 @@ The training script uses the following hyperparameters (configurable in `train.p
 
 - Model configuration:
 
+  - Architecture: Improved 3D UNet with residual connections and deep supervision
   - Input channels: 1 (single-channel MR images)
   - Output classes: 6 (background, bladder, body, bone, rectum, prostate)
   - Initial features: 16 (configurable: increase to 32 or 64 for more capacity if GPU memory allows)
+  - Encoder/decoder: 2 residual blocks per level with skip connections
+  - Deep supervision: Auxiliary outputs at 4 decoder levels (weights: 0.25 each, final output: 1.0)
 
 - Training hyperparameters:
 
@@ -133,7 +138,7 @@ The training script uses the following hyperparameters (configurable in `train.p
   - Number of epochs: 100
   - Early stopping: 10 epochs of no improvement
 
-- Loss function: multiclass Dice Loss (handles class imbalance)
+- Loss function: Deep Supervision Dice Loss (multiclass Dice loss with weighted auxiliary outputs for deep supervision - handles class imbalance and provides additional training signals)
 - Optimiser: Adam with ReduceLROnPlateau scheduler
 - Scheduler: reduces learning rate by 0.5 when validation scores plateaus
 
@@ -261,7 +266,7 @@ pip install -r requirements.txt
 
 Dai, W., Woo, B., Liu, S., Marques, M., Engstrom, C. B., Greer, P. B., Crozier, S., Dowling, J. A., & Chandra, S. S. (2021). CAN3D: Fast 3D medical image segmentation via compact context aggregation. _arXiv preprint arXiv:2109.05443v2_.
 
-Isensee, F., Kickingereder, P., Wick, W., Bendszus, M., & Maier-Hein, K. H. (2018). Brain tumor segmentation and radiomics survival prediction: Contribution to the BRATS 2017 challenge. _arXiv preprint arXiv:1802.10508_.
+Isensee, F., Kickingereder, P., Wick, W., Bendszus, M., & Maier-Hein, K. H. (2018). Brain tumor segmentation and radiomics survival prediction: Contribution to the BRATS 2017 challenge. _arXiv preprint arXiv:1802.10508_. (Uses Dice, MSD, and Hausdorff Distance metrics for medical image segmentation evals)
 
 Ronneberger, O., Fischer, P., & Brox, T. (2015). U-Net: Convolutional networks for biomedical image segmentation. _arXiv preprint arXiv:1505.04597v1_.
 
