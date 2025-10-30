@@ -31,6 +31,8 @@ def parse_args():
     parser.add_argument("--num-classes", type=int, default=None)
     parser.add_argument("--label-map", type=str, default="NC:0,AD:1")
     parser.add_argument("--image-size", type=int, default=224)
+    parser.add_argument("--dropout", type=float, default=0.1)
+    parser.add_argument("--drop-path", type=float, default=0.2)
     return parser.parse_args()
 
 
@@ -75,7 +77,12 @@ def train(args):
     )
 
     num_classes = args.num_classes or len(label_map)
-    model = build_model(model_name=args.model_name, num_classes=num_classes).to(device)
+    model = build_model(
+        model_name=args.model_name,
+        num_classes=num_classes,
+        dropout=args.dropout,
+        drop_path=args.drop_path,
+    ).to(device)
     criterion = nn.CrossEntropyLoss()
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, args.epochs))

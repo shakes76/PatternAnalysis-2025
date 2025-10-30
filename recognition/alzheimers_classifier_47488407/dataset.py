@@ -6,6 +6,7 @@ from typing import Dict, List, Optional, Sequence
 import numpy as np
 import torch
 import torchvision.transforms as T
+from torch import Tensor
 from torch.utils.data import DataLoader, Dataset
 from torch.utils.data.sampler import WeightedRandomSampler
 from torchvision.io import read_image
@@ -152,6 +153,15 @@ IMAGENET_STD = [0.229, 0.224, 0.225]
 
 
 def build_transforms(image_size: int = 224):
+    class AdditiveGaussianNoise:
+        def __init__(self, mean: float = 0.0, std: float = 0.02):
+            self.mean = mean
+            self.std = std
+
+        def __call__(self, tensor: Tensor) -> Tensor:
+            noise = torch.randn_like(tensor) * self.std + self.mean
+            return torch.clamp(tensor + noise, 0.0, 1.0)
+
     train_transform = T.Compose(
         [
             T.Resize((image_size, image_size), antialias=True),
@@ -159,6 +169,8 @@ def build_transforms(image_size: int = 224):
             T.RandomVerticalFlip(),
             T.RandomRotation(10),
             T.ColorJitter(brightness=0.1, contrast=0.1),
+            T.RandomApply([AdditiveGaussianNoise(std=0.02)], p=0.3),
+            T.RandomErasing(p=0.25, scale=(0.02, 0.2), ratio=(0.3, 3.3), value=0.0),
             T.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
         ]
     )
