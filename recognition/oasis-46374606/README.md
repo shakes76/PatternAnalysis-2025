@@ -137,4 +137,7 @@ It involves a dataloader for train/val/test by paired their image-mask by filena
 It runs a 2D Unet training loop with CE + Dice loss and optimizer adamW (optional amp on cuda). The device is auto select with CUDA -> MPS -> CPU. It reads YAML config, logs per-epoch metrics, and saves best.ckpt by validation min-Dice.
 
 
+### src/predict.py
+Loads the train.py checkpoint to restore the UNet and perform batch inference, producing semantic segmentation masks.
+
 # Improvement
