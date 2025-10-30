@@ -9,6 +9,9 @@ from torch import nn
 from torch.cuda.amp import GradScaler, autocast
 from torch.utils.tensorboard import SummaryWriter
 from tqdm.auto import tqdm
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 
 from .dataset import build_dataloaders, build_transforms
 from .modules import build_model
@@ -176,8 +179,6 @@ def train(args):
             checkpoints_dir / "last.pt",
         )
 
-    writer.close()
-
     history_path_json = output_dir / "metrics.json"
     history_path_csv = output_dir / "metrics.csv"
     with history_path_json.open("w", encoding="utf-8") as handle:
@@ -190,6 +191,10 @@ def train(args):
                 f"{entry['val_loss']},{entry['val_acc']},{entry['val_subject_acc']},"
                 f"{entry['lr']}\n"
             )
+
+    plot_training_curves(history, output_dir)
+
+    writer.close()
 
     test_loss, test_acc, test_subject = run_eval_epoch(
         model=model,
@@ -338,6 +343,57 @@ def build_checkpoint_state(model, optimizer, scheduler, scaler, epoch, best_val_
         "scaler_state": scaler.state_dict() if scaler.is_enabled() else None,
         "best_val_subject_acc": best_val_subject_acc,
     }
+
+
+def plot_training_curves(history, output_dir: Path):
+    if not history:
+        return
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    epochs = [entry["epoch"] + 1 for entry in history]
+    train_loss = [entry["train_loss"] for entry in history]
+    val_loss = [entry["val_loss"] for entry in history]
+    train_acc = [entry["train_acc"] for entry in history]
+    val_acc = [entry["val_acc"] for entry in history]
+    val_subject_acc = [entry["val_subject_acc"] for entry in history]
+
+    # Plot losses
+    plt.figure(figsize=(8, 5))
+    plt.plot(epochs, train_loss, label="Train Loss")
+    plt.plot(epochs, val_loss, label="Val Loss")
+    plt.xlabel("Epoch")
+    plt.ylabel("Loss")
+    plt.title("Training and Validation Loss")
+    plt.legend()
+    plt.grid(alpha=0.3)
+    plt.tight_layout()
+    plt.savefig(output_dir / "loss_curve.png", dpi=200)
+    plt.close()
+
+    # Plot accuracies
+    plt.figure(figsize=(8, 5))
+    plt.plot(epochs, train_acc, label="Train Accuracy")
+    plt.plot(epochs, val_acc, label="Val Accuracy")
+    plt.xlabel("Epoch")
+    plt.ylabel("Accuracy")
+    plt.title("Training and Validation Accuracy")
+    plt.legend()
+    plt.grid(alpha=0.3)
+    plt.tight_layout()
+    plt.savefig(output_dir / "accuracy_curve.png", dpi=200)
+    plt.close()
+
+    # Plot subject-level validation accuracy
+    plt.figure(figsize=(8, 5))
+    plt.plot(epochs, val_subject_acc, label="Val Subject Accuracy", color="tab:purple")
+    plt.xlabel("Epoch")
+    plt.ylabel("Subject Accuracy")
+    plt.title("Validation Subject Accuracy")
+    plt.legend()
+    plt.grid(alpha=0.3)
+    plt.tight_layout()
+    plt.savefig(output_dir / "subject_accuracy_curve.png", dpi=200)
+    plt.close()
 
 
 def main():
