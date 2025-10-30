@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.cuda.amp import GradScaler, autocast
 from torch.utils.tensorboard import SummaryWriter
+from tqdm.auto import tqdm
 
 from .dataset import build_dataloaders, build_transforms
 from .modules import build_model
@@ -216,7 +217,7 @@ def run_train_epoch(
     total_correct = 0
     total_samples = 0
 
-    for inputs, targets in dataloader:
+    for inputs, targets in tqdm(dataloader, desc=f"Epoch {epoch + 1} train", leave=False):
         inputs = inputs.to(device, non_blocking=True)
         targets = targets.to(device, non_blocking=True)
 
@@ -259,7 +260,7 @@ def run_eval_epoch(
     num_classes = None
 
     with torch.no_grad():
-        for inputs, targets in dataloader:
+        for inputs, targets in tqdm(dataloader, desc=f"Epoch {epoch + 1} val", leave=False):
             inputs = inputs.to(device, non_blocking=True)
             targets = targets.to(device, non_blocking=True)
 
