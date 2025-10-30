@@ -100,6 +100,7 @@ def main():
     parser.add_argument("--input", type=str, required=True, help="Path to an image file or a directory of images.")
     parser.add_argument("--output", type=str, required=True, help="Directory to save outputs (masks/overlays).")
     parser.add_argument("--overlay", action="store_true", help="Also save color overlays for quick inspection.")
+    parser.add_argument("--self-check", action="store_true", help="Run a single-image forward check and exit.")
     args = parser.parse_args()
 
     # Load checkpoint
@@ -114,7 +115,12 @@ def main():
     model = UNet(
         input_channel=mcfg.get("in_channels", 1),
         num_class=mcfg.get("num_classes", 4),
-        base_channel=mcfg.get("base_channels", 32)
+        base_channel=mcfg.get("base_channels", 32),
+        
+        norm=mcfg.get("norm", "batch"),
+        dropout=mcfg.get("dropout", 0.0),
+        deep_supervision=mcfg.get("deep_supervision", False),
+        attn=mcfg.get("attn", "none"),
     ).to(device)
     model.load_state_dict(state)
     model.eval()
@@ -134,6 +140,8 @@ def main():
 
             # Forward -> logits -> argmax label map
             logits = model(x)   # [1, C, H, W]
+            if isinstance(logits, (list, tuple)):
+                logits = logits[0]
             pred = torch.softmax(logits, dim=1).argmax(1)  # [1, H, W]
             mask_np = pred[0].cpu().numpy().astype(np.uint8)
 
@@ -148,6 +156,15 @@ def main():
                 cv2.imwrite(str(out_dir / f"{img_path.stem}_overlay.png"), ov)
 
     print(f"Saved outputs to: {out_dir.resolve()}")
+    
+    if args.self_check:
+        with torch.no_grad():
+            x = preprocess_gray(files[0], image_size=(H, W), normalize=normalize).to(device)
+            logits = model(x)
+            if isinstance(logits, (list, tuple)):
+                logits = logits[0]
+            print(f"[predict-self-check] x={tuple(x.shape)} logits={tuple(logits.shape)}")
+    return
 
 
 if __name__ == "__main__":

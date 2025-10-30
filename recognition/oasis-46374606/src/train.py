@@ -88,7 +88,6 @@ def config_summary(cfg: Dict[str, Any], device: torch.device) -> None:
     print(f"  in_channels    : {cfg['model']['in_channels']}")
     print(f"  num_classes    : {cfg['model']['num_classes']}")
     print(f"  base_channels  : {cfg['model'].get('base_channels', 32)}")
-    print(f"  bilinear       : {cfg['model'].get('bilinear', True)}")
     print(f"  batch_size     : {cfg['train']['batch_size']}")
     print(f"  lr             : {cfg['train']['lr']}")
     print(f"  epochs         : {cfg['train'].get('epochs', 50)}")
@@ -162,36 +161,37 @@ class CombinedLoss(nn.Module):
 
 @torch.no_grad()
 def compute_per_class_dice(logits: torch.Tensor, target: torch.Tensor, num_classes: int, ignore_index: int | None = None):
-    """    
+    """
     Compute per-class Dice from hard predictions (argmax of softmax).
     If a class is absent in both prediction and target, return Dice=1.0 for that class.
-
-    Returns:
-        np.ndarray: Dice by category
     """
-    
-    # Hard prediction via argmax over class dimension
     pred = torch.softmax(logits, dim=1).argmax(1)
+
+    valid = None
     if ignore_index is not None:
         valid = (target != ignore_index)
-        target = target.clone()
-        target[~valid] = 0
-        pred = pred.clone()
-        pred[~valid] = 0
 
     dices: List[float] = []
-
     for c in range(num_classes):
-        pred_c = (pred == c)
-        tgt_c  = (target == c)
+        if valid is None:
+            pred_c = (pred == c)
+            tgt_c  = (target == c)
+        else:
+            pred_c = (pred == c) & valid
+            tgt_c  = (target == c) & valid
+
         inter = (pred_c & tgt_c).sum().item()
         denom = pred_c.sum().item() + tgt_c.sum().item()
-        
-        # define 1.0 if class absent in both
         dice = (2.0 * inter / denom) if denom > 0 else 1.0
         dices.append(float(dice))
-
     return np.array(dices, dtype=np.float32)
+
+
+def loss_from_logits(logits, masks, criterion):
+    if isinstance(logits, (list, tuple)):
+        weights = [1.0, 0.5, 0.25, 0.125][:len(logits)]
+        return sum(w * criterion(l, masks) for w, l in zip(weights, logits))
+    return criterion(logits, masks)
 
 
 def train_one_epoch(
@@ -220,13 +220,13 @@ def train_one_epoch(
             amp_ctx = torch.amp.autocast("cuda", enabled=use_amp) if use_amp else contextlib.nullcontext()
             with amp_ctx:
                 logits = model(imgs)
-                loss   = criterion(logits, masks)
+                loss = loss_from_logits(logits, masks, criterion)
             scaler.scale(loss).backward()
             scaler.step(optimizer)
             scaler.update()
         else:
             logits = model(imgs)
-            loss   = criterion(logits, masks)
+            loss = loss_from_logits(logits, masks, criterion)
             loss.backward()
             optimizer.step()
 
@@ -257,6 +257,10 @@ def evaluate(model: nn.Module, loader: Optional[DataLoader], device: torch.devic
         imgs = imgs.to(device, non_blocking=True)
         masks = masks.to(device, non_blocking=True)
         logits = model(imgs)
+        
+        if isinstance(logits, (list, tuple)):
+            logits = logits[0]
+        
         # dice_batches.append(compute_per_class_dice(logits, masks, num_classes))
         dice_batches.append(
             compute_per_class_dice(logits, masks, num_classes, ignore_index=ignore_index)
@@ -298,6 +302,10 @@ def one_batch_sanity_check(
         masks = masks.to(device)
         with torch.no_grad():
             logits = model(imgs)
+        
+        if isinstance(logits, (list, tuple)):
+            logits = logits[0]
+            
         assert logits.ndim == 4, f"Expected 4D logits, got shape: {tuple(logits.shape)}"
         assert logits.shape[1] == num_classes, (
             f"Model output channels ({logits.shape[1]}) != num_classes ({num_classes})."
@@ -328,6 +336,10 @@ def dry_run(cfg: Dict[str, Any]):
         input_channel=cfg["model"]["in_channels"],
         num_class=cfg["model"]["num_classes"],
         base_channel=cfg["model"].get("base_channels", 32),
+
+        norm=cfg["model"].get("norm", "batch"),
+        dropout=cfg["model"].get("dropout", 0.0),
+        deep_supervision=cfg["model"].get("deep_supervision", False),
     ).to(device)
 
     B, C, H, W = one_batch_sanity_check(model, val_loader or train_loader, device, cfg["model"]["num_classes"])
@@ -369,7 +381,7 @@ def main():
     val_loader = loaders.get("val", None)
     test_loader = loaders.get("test", None)
     train_N = len(train_loader.dataset)
-    val_N   = len(val_loader.dataset)
+    val_N   = len(val_loader.dataset) if val_loader is not None else 0
     bsz     = getattr(train_loader, "batch_size", None)
     drop    = getattr(train_loader, "drop_last", False)
 
@@ -391,6 +403,10 @@ def main():
         input_channel=mcfg["in_channels"],
         num_class=mcfg["num_classes"],
         base_channel=mcfg.get("base_channels", 32),
+        
+        norm=cfg["model"].get("norm", "batch"),
+        dropout=cfg["model"].get("dropout", 0.0),
+        deep_supervision=cfg["model"].get("deep_supervision", False),
     ).to(device)
 
     # dry run
@@ -442,7 +458,7 @@ def main():
         else:
             eval_loader = test_loader
 
-        res = evaluate(model, eval_loader, device, mcfg["num_classes"])
+        res = evaluate(model, eval_loader, device, mcfg["num_classes"], ignore_index=ig)
         print("Per-class Dice:", " ".join(f"{d:.4f}" for d in res["per_class"]))
         print(f"Mean Dice: {res['mean']:.4f} | Min Dice: {res['min']:.4f}")
         return

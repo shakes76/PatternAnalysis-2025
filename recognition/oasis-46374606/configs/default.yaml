@@ -31,8 +31,8 @@ model:
   base_channels: 32
 
   norm: instance # batch/instance
-  dropout: 0.0
-  deep_supervision: false
+  dropout: 0.10
+  deep_supervision: true
 
 
 train:

@@ -42,15 +42,9 @@ The first idea is to build up a normal UNet with all functions processed success
 - Spatial Dropout: Add Dropout2d inside blocks, reduce overfitting problem in deeper stage.
 - Deep supervision: Add 1x1 heads at multiple decoder scales and upsample to full size to have better gradient flow, faster convergence， improved accuracy, and regularization effect.
 
-
-- , uses residual blocks to replace normal conv block to create a better context propgration.
-- Dropout layers, reduce overfitting problem.
-- Uses instance normalization instead of batch normalization. to have a stable training with small batch size.
-- Deep supervision, segmentation layers at multiple levels combined via elementwise summation. to have better gradient flow, faster convergence, improved accuracy, and regularization effect.
-
-
 ### modules.py
 Implemented a baseline 2D U-Net (encoder–decoder with skip connections).
+Implemented improvement feature (Residual blocks, IN, Dropout, Deep supervision).
 
 
 ### src/dataset.py
@@ -147,7 +141,6 @@ test_masks  : OASIS\keras_png_slices_seg_test  ->  EXISTS
   in_channels    : 1
   num_classes    : 4
   base_channels  : 32
-  bilinear       : True
   batch_size     : 4
   lr             : 0.001
   epochs         : 50
@@ -172,7 +165,7 @@ runs/
 
 You can use the command: `python src/train.py --config configs/default.yaml --test-only --ckpt runs/best.ckpt` to check the Dice, mean/min for per-class.
 
-Example:
+Example output:
 ```
 [info] train size=9664 | batch_size=4 | expected_train_batches=2416 (drop_last=False)
 [info]   val size=1120 | batch_size=4 | expected_val_batches=280
