@@ -1,0 +1,29 @@
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.ipynb_checkpoints/
+
+# Node / Web
+node_modules/
+dist/
+build/
+
+# Logs & data
+*.log
+logs/
+data/
+
+# Data
+OASIS/
+
+# Output images
+/runs/*
+!/runs/.gitkeep

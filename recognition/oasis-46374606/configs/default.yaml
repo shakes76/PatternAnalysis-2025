@@ -1,0 +1,48 @@
+# 随机性 & 设备
+seed: 44
+device: auto  # auto|cuda|cpu|mps
+
+data:
+  image_size: 256
+  normalize: zscore
+  root: "."
+  label_values: null
+  ignore_index: 255
+  auto_remap_labels: true
+  train_images: "OASIS/keras_png_slices_train"
+  train_masks:  "OASIS/keras_png_slices_seg_train"
+  val_images:   "OASIS/keras_png_slices_validate"
+  val_masks:    "OASIS/keras_png_slices_seg_validate"
+  test_images:  "OASIS/keras_png_slices_test"
+  test_masks:   "OASIS/keras_png_slices_seg_test"
+  
+  match:
+    recursive: true
+    image_prefix_strip: "case_"
+    mask_prefix_strip:  "seg_"
+    image_strip: ""
+    mask_strip:  ""
+    to_lower: true
+
+
+model:
+  in_channels: 1
+  num_classes: 4
+  base_channels: 32
+
+  norm: instance # batch/instance
+  dropout: 0.10
+  deep_supervision: true
+
+
+train:
+  epochs: 50
+  batch_size: 4
+  lr: 0.001
+  weight_decay: 0.0
+  num_workers: 4
+  ce_weight: 0.5
+  dice_weight: 0.5
+  amp: true
+  ignore_index: 255
+  save_dir: runs

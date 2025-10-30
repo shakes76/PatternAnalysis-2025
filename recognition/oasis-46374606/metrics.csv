@@ -1,0 +1,7 @@
+metric,value
+class_0_dice,0.999532
+class_1_dice,0.968188
+class_2_dice,0.966822
+class_3_dice,0.979989
+mean_dice,0.978633
+min_dice,0.966822
