@@ -31,7 +31,7 @@ def load_model(checkpoint_path: str, device: torch.device,
 
     checkpoint = torch.load(checkpoint_path, map_location=device)
     model.load_state_dict(checkpoint)
-    model.eval()
+    model.eval()  # set to evaluation mode
 
     return model
 
@@ -59,6 +59,7 @@ def predict_volume(model: UNet3D, volume: torch.Tensor, device: torch.device) ->
     volume = volume.to(device)
 
     with torch.no_grad():
+        # forward pass
         output = model(volume)
         probs = torch.softmax(output, dim=1)
         pred_labels = torch.argmax(probs, dim=1)
@@ -97,7 +98,7 @@ def visualise_prediction(mr_volume: np.ndarray, pred_labels: np.ndarray,
         if slice_idx >= H:
             slice_idx = H - 1
 
-        # axial slice (H-x plane)
+        # extract axial slice (H-x plane)
         slice_mr = mr_volume[slice_idx, :, :]
         slice_pred = pred_labels[slice_idx, :, :]
         slice_true = true_labels[slice_idx, :, :]
@@ -107,7 +108,7 @@ def visualise_prediction(mr_volume: np.ndarray, pred_labels: np.ndarray,
         axes[idx, 0].set_title(f'Input MR (slice {slice_idx})')
         axes[idx, 0].axis('off')
 
-        # plot ground truth
+        # plot ground truth overlay
         axes[idx, 1].imshow(slice_mr, cmap='gray', alpha=0.5)
         overlay_true = np.zeros_like(slice_true)
         for class_idx in range(1, 6):  # skip background
@@ -117,7 +118,7 @@ def visualise_prediction(mr_volume: np.ndarray, pred_labels: np.ndarray,
         axes[idx, 1].set_title(f'Ground Truth (slice {slice_idx})')
         axes[idx, 1].axis('off')
 
-        # plot prediction
+        # plot prediction overlay
         axes[idx, 2].imshow(slice_mr, cmap='gray', alpha=0.5)
         overlay_pred = np.zeros_like(slice_pred)
         for class_idx in range(1, 6):  # skip background
@@ -161,10 +162,10 @@ def evaluate_predictions(pred_labels: torch.Tensor, true_labels: torch.Tensor,
     if true_labels.dim() == 3:
         true_labels = true_labels.unsqueeze(0)
 
-    # calculate overall dice score
+    # calc overall dice score
     overall_dice = calc_dice_score(pred_labels, true_labels, num_classes)
 
-    # calculate per-class dice scores
+    # calc per-class dice scores
     class_names = ['background', 'bladder',
                    'body', 'bone', 'rectum', 'prostate']
     class_dice_scores = {}
@@ -192,9 +193,7 @@ def main():
     """
     main prediction pipeline
     """
-    print("=" * 60)
     print("3D UNet Prediction Script")
-    print("=" * 60)
 
     # configuration
     CHECKPOINT_PATH = Path("checkpoints/unet3d_best.pth")
@@ -229,7 +228,7 @@ def main():
     # load test data
     print(f"\nloading test data from {DATA_PATH}...")
     dataset = Dataset(DATA_PATH)
-    train_cases, test_cases = dataset.create_train_test_split(test_ratio=0.2)
+    _, test_cases = dataset.create_train_test_split(test_ratio=0.2)
     test_mr, test_labels = dataset.load_images_3D(
         case_ids=test_cases,
         normImage=True,
@@ -259,11 +258,11 @@ def main():
         # convert to tensor
         volume_tensor = torch.FloatTensor(volume).unsqueeze(0).unsqueeze(0)
 
-        # predict
+        # forward pass
         pred_labels = predict_volume(model, volume_tensor, device)
         pred_labels_np = pred_labels.numpy()
 
-        # evaluate
+        # evaluate predictions
         results = evaluate_predictions(
             pred_labels.unsqueeze(0),
             torch.LongTensor(true_labels).unsqueeze(0),
@@ -278,7 +277,7 @@ def main():
         for class_name, dice in results['per_class_dice'].items():
             print(f"  {class_name}: {dice:.4f}")
 
-        # visualise
+        # visualise predictions
         vis_path = output_dir / f"prediction_sample_{sample_idx + 1}.png"
         visualise_prediction(
             volume,
@@ -287,7 +286,9 @@ def main():
             save_path=vis_path
         )
 
-    # calculate average metrics across all samples
+    # evaluate predictions
+
+    # calc average metrics across all samples
     if len(all_results) > 1:
         print("\n" + "=" * 60)
         print("average results across all samples:")
