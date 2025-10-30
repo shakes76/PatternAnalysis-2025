@@ -2,7 +2,7 @@ import torch
 import numpy as np
 from scipy.ndimage import rotate, zoom
 from scipy.ndimage import binary_erosion
-from scipy.spatial.distance import cdist
+from scipy.spatial import cKDTree
 
 
 def calc_dice_score(pred, target, num_classes, epsilon=1e-8):
@@ -184,9 +184,11 @@ def calc_mean_surface_distance(pred, target, num_classes, spacing=(1.68, 1.68, 1
         pred_surface_coords = pred_surface_coords * np.array(spacing)
         target_surface_coords = target_surface_coords * np.array(spacing)
 
-        # compute distance from each pred surface point to nearest target surface point
-        distances = cdist(pred_surface_coords, target_surface_coords)
-        min_distances = np.min(distances, axis=1)
+        # use KDTree for efficient nearest neighbor search without building full distance matrix
+        # build tree from target surface points
+        target_tree = cKDTree(target_surface_coords)
+        # query with pred surface points to find nearest target point for each pred point
+        min_distances, _ = target_tree.query(pred_surface_coords, k=1)
 
         # mean surface distance
         msd = np.mean(min_distances)
@@ -254,15 +256,15 @@ def calc_hausdorff_distance(pred, target, num_classes, spacing=(1.68, 1.68, 1.56
         pred_surface_coords = pred_surface_coords * np.array(spacing)
         target_surface_coords = target_surface_coords * np.array(spacing)
 
-        # compute bidirectional distances
+        # use KDTree for efficient nearest neighbor search without building full distance matrix
         # forward: pred -> target
-        distances_forward = cdist(pred_surface_coords, target_surface_coords)
-        min_distances_forward = np.min(distances_forward, axis=1)
+        target_tree = cKDTree(target_surface_coords)
+        min_distances_forward, _ = target_tree.query(pred_surface_coords, k=1)
         hd_forward = np.percentile(min_distances_forward, percentile)
 
         # reverse: target -> pred
-        distances_reverse = cdist(target_surface_coords, pred_surface_coords)
-        min_distances_reverse = np.min(distances_reverse, axis=1)
+        pred_tree = cKDTree(pred_surface_coords)
+        min_distances_reverse, _ = pred_tree.query(target_surface_coords, k=1)
         hd_reverse = np.percentile(min_distances_reverse, percentile)
 
         # symmetric hausdorff distance
