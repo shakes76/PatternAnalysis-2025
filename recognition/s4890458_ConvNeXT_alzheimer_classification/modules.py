@@ -11,7 +11,20 @@ import timm
 
 
 class ConvNeXtADClassifier(nn.Module):
+    """Alzheimer's classifier built on a ConvNeXt backbone.
+
+    This module wraps a ConvNeXt model from `timm` as a feature extractor and
+    adds a lightweight classifier head for binary classification (NC vs AD).
+    """
     def __init__(self, model_name='convnext_base', num_classes=2, pretrained=True, dropout=0.5):
+        """Initialize the classifier with a ConvNeXt backbone.
+
+        Args:
+            model_name (str): ConvNeXt variant name (e.g., 'convnext_tiny', 'convnext_base').
+            num_classes (int): Number of output classes. Defaults to 2.
+            pretrained (bool): Whether to load ImageNet pre-trained weights.
+            dropout (float): Dropout probability used in the classifier head.
+        """
         super(ConvNeXtADClassifier, self).__init__()
 
         self.backbone = timm.create_model(
@@ -42,6 +55,14 @@ class ConvNeXtADClassifier(nn.Module):
         )
 
     def forward(self, x):
+        """Compute logits for input images.
+
+        Args:
+            x (torch.Tensor): Input tensor of shape (batch, 3, H, W).
+
+        Returns:
+            torch.Tensor: Logits tensor of shape (batch, num_classes).
+        """
         features = self.backbone(x)
 
         if isinstance(features, (list, tuple)):
@@ -55,6 +76,14 @@ class ConvNeXtADClassifier(nn.Module):
         return logits
 
     def get_features(self, x):
+        """Extract pooled features from the ConvNeXt backbone.
+
+        Args:
+            x (torch.Tensor): Input tensor of shape (batch, 3, H, W).
+
+        Returns:
+            torch.Tensor: Feature tensor of shape (batch, feature_dim).
+        """
         with torch.no_grad():
             features = self.backbone(x)
             if isinstance(features, (list, tuple)):
@@ -65,6 +94,17 @@ class ConvNeXtADClassifier(nn.Module):
 
 
 def create_model(model_name='convnext_base', num_classes=2, pretrained=True, dropout=0.5):
+    """Factory for creating a ConvNeXtADClassifier.
+
+    Args:
+        model_name (str): ConvNeXt variant name.
+        num_classes (int): Number of classes for classification.
+        pretrained (bool): If True, load ImageNet weights for the backbone.
+        dropout (float): Dropout probability in the head.
+
+    Returns:
+        ConvNeXtADClassifier: Initialized model ready for training/inference.
+    """
     model = ConvNeXtADClassifier(
         model_name=model_name,
         num_classes=num_classes,

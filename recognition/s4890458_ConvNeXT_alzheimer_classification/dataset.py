@@ -6,7 +6,19 @@ import torchvision.transforms as transforms
 
 
 class AlzheimerDataset(Dataset):
+    """Image folder dataset for AD vs NC classification.
+
+    Expects a directory structure: root_dir/{train|test}/{AD|NC}/*.jpeg.
+    Applies optional transforms and returns (image_tensor, label_index).
+    """
     def __init__(self, root_dir, split='train', transform=None):
+        """Construct the dataset.
+
+        Args:
+            root_dir (str): Root path containing 'train' and 'test' folders.
+            split (str): Which split to load, either 'train' or 'test'.
+            transform (callable|None): Optional torchvision transform pipeline.
+        """
         self.root_dir = root_dir
         self.split = split
         self.transform = transform
@@ -26,6 +38,7 @@ class AlzheimerDataset(Dataset):
         self._load_data()
 
     def _load_data(self):
+        """Populate the internal list of (filepath, label) pairs."""
         split_dir = os.path.join(self.root_dir, self.split)
 
         for class_name in self.classes:
@@ -40,9 +53,22 @@ class AlzheimerDataset(Dataset):
                     self.samples.append((filepath, label))
 
     def __len__(self):
+        """Dataset size.
+
+        Returns:
+            int: Number of samples.
+        """
         return len(self.samples)
 
     def __getitem__(self, idx):
+        """Get a single sample.
+
+        Args:
+            idx (int): Index of the sample.
+
+        Returns:
+            Tuple[torch.Tensor, int]: Image tensor and integer class label.
+        """
         img_path, label = self.samples[idx]
         image = Image.open(img_path).convert('RGB')
 
@@ -53,6 +79,16 @@ class AlzheimerDataset(Dataset):
 
 
 def get_data_loaders(data_dir, batch_size=32, num_workers=8):
+    """Create train and test data loaders with default transforms.
+
+    Args:
+        data_dir (str): Path to the dataset root directory.
+        batch_size (int): Batch size for loaders.
+        num_workers (int): Number of subprocesses for data loading.
+
+    Returns:
+        Tuple[DataLoader, DataLoader]: Train and test loaders.
+    """
     train_dataset = AlzheimerDataset(data_dir, split='train')
     test_dataset = AlzheimerDataset(data_dir, split='test')
 

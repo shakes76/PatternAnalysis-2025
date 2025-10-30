@@ -10,6 +10,15 @@ from modules import create_model
 
 
 def load_model(checkpoint_path, device):
+    """Load a trained ConvNeXt model from checkpoint.
+
+    Args:
+        checkpoint_path (str): Path to a saved checkpoint (.pth).
+        device (torch.device): Target device to load the model onto.
+
+    Returns:
+        nn.Module: Model in eval mode with loaded weights.
+    """
     checkpoint = torch.load(checkpoint_path, map_location=device)
     model = create_model('convnext_base', num_classes=2, pretrained=True, dropout=0.5)
     model.load_state_dict(checkpoint['model_state_dict'])
@@ -19,6 +28,16 @@ def load_model(checkpoint_path, device):
 
 
 def evaluate_model(model, test_loader, device):
+    """Run inference on a test DataLoader and collect predictions.
+
+    Args:
+        model (nn.Module): Trained classification model.
+        test_loader (DataLoader): Batches of test data.
+        device (torch.device): Device for computation.
+
+    Returns:
+        Tuple[np.ndarray, np.ndarray]: (predictions, true_labels).
+    """
     model.eval()
     all_preds = []
     all_labels = []
@@ -35,6 +54,12 @@ def evaluate_model(model, test_loader, device):
 
 
 def print_confusion_matrix(cm, class_names=['NC', 'AD']):
+    """Pretty-print a 2x2 confusion matrix for binary classes.
+
+    Args:
+        cm (np.ndarray): Confusion matrix of shape (2, 2).
+        class_names (List[str]): Names for classes in order [NC, AD].
+    """
     print("\nConfusion Matrix:")
     print("Predicted →  NC     AD")
     print("True ↓")
@@ -43,6 +68,11 @@ def print_confusion_matrix(cm, class_names=['NC', 'AD']):
 
 
 def main():
+    """Entry point for simple evaluation on the test split.
+
+    Loads the best checkpoint, builds the test DataLoader, computes accuracy
+    and prints a confusion matrix plus per-class accuracies.
+    """
     checkpoint_path = 'checkpoints/best_model.pth'
     data_dir = 'data'
     batch_size = 32

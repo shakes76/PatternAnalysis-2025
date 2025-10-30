@@ -14,6 +14,11 @@ from modules import create_model
 
 
 class Config:
+    """Configuration container for training hyperparameters and paths.
+
+    Modify attributes directly to control data locations, model variant,
+    optimization hyperparameters, device, and checkpointing behavior.
+    """
     def __init__(self):
         self.data_dir = 'data'
         self.batch_size = 16
@@ -23,7 +28,7 @@ class Config:
         self.pretrained = True
         self.dropout = 0.5
 
-        self.epochs = 50
+        self.epochs = 10
         self.lr = 1e-4
         self.weight_decay = 1e-4
         self.patience = 10
@@ -35,6 +40,11 @@ class Config:
 
 
 def set_seed(seed):
+    """Set random seeds and deterministic flags for reproducibility.
+
+    Args:
+        seed (int): Seed value used for CPU and CUDA RNGs.
+    """
     torch.manual_seed(seed)
     torch.cuda.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
@@ -43,12 +53,30 @@ def set_seed(seed):
 
 
 def get_device(device_str):
+    """Resolve a torch device from a simple string.
+
+    Args:
+        device_str (str): One of 'auto', 'cpu', or 'cuda'.
+
+    Returns:
+        torch.device: Selected device.
+    """
     if device_str == 'auto':
         return torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     return torch.device(device_str)
 
 
 def create_data_loaders(data_dir, batch_size, num_workers):
+    """Create training and validation data loaders with transforms.
+
+    Args:
+        data_dir (str): Dataset root directory.
+        batch_size (int): Mini-batch size.
+        num_workers (int): DataLoader worker processes.
+
+    Returns:
+        Tuple[DataLoader, DataLoader]: Train and validation loaders.
+    """
     train_transform = transforms.Compose([
         transforms.RandomResizedCrop(224, scale=(0.8, 1.0)),
         transforms.RandomHorizontalFlip(),
@@ -87,6 +115,18 @@ def create_data_loaders(data_dir, batch_size, num_workers):
 
 
 def train_epoch(model, train_loader, criterion, optimizer, device):
+    """Run one training epoch.
+
+    Args:
+        model (nn.Module): Model to train.
+        train_loader (DataLoader): Batched training data.
+        criterion (nn.Module): Loss function.
+        optimizer (torch.optim.Optimizer): Optimizer.
+        device (torch.device): Device for computation.
+
+    Returns:
+        Tuple[float, float]: (epoch_loss, epoch_accuracy_percent).
+    """
     model.train()
     running_loss = 0.0
     correct = 0
@@ -115,6 +155,17 @@ def train_epoch(model, train_loader, criterion, optimizer, device):
 
 
 def validate_epoch(model, val_loader, criterion, device):
+    """Evaluate model for one epoch on validation data.
+
+    Args:
+        model (nn.Module): Model to evaluate.
+        val_loader (DataLoader): Batched validation data.
+        criterion (nn.Module): Loss function.
+        device (torch.device): Device for computation.
+
+    Returns:
+        Tuple[float, float]: (epoch_loss, epoch_accuracy_percent).
+    """
     model.eval()
     running_loss = 0.0
     correct = 0
@@ -139,6 +190,17 @@ def validate_epoch(model, val_loader, criterion, device):
 
 
 def save_checkpoint(model, optimizer, scheduler, epoch, best_acc, checkpoint_dir, filename):
+    """Persist model and optimizer state for later resumption.
+
+    Args:
+        model (nn.Module): Trained model.
+        optimizer (torch.optim.Optimizer): Optimizer instance.
+        scheduler (torch.optim.lr_scheduler._LRScheduler|None): LR scheduler.
+        epoch (int): Epoch number to record.
+        best_acc (float): Best validation accuracy so far.
+        checkpoint_dir (str): Directory to save the checkpoint into.
+        filename (str): Target filename (e.g., 'best_model.pth').
+    """
     os.makedirs(checkpoint_dir, exist_ok=True)
 
     checkpoint = {
@@ -153,6 +215,18 @@ def save_checkpoint(model, optimizer, scheduler, epoch, best_acc, checkpoint_dir
 
 
 def load_checkpoint(model, optimizer, scheduler, checkpoint_path, device):
+    """Load a previously saved training checkpoint.
+
+    Args:
+        model (nn.Module): Model to load weights into.
+        optimizer (torch.optim.Optimizer): Optimizer to restore.
+        scheduler (torch.optim.lr_scheduler._LRScheduler|None): Scheduler to restore.
+        checkpoint_path (str): Path to checkpoint file.
+        device (torch.device): Device to map tensors to.
+
+    Returns:
+        Tuple[int, float]: (start_epoch, best_acc) from the checkpoint.
+    """
     checkpoint = torch.load(checkpoint_path, map_location=device)
 
     model.load_state_dict(checkpoint['model_state_dict'])
