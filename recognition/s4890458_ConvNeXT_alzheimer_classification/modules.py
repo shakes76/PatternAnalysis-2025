@@ -7,188 +7,134 @@ of brain images (Normal vs Alzheimer's Disease).
 
 import torch
 import torch.nn as nn
-import timm
+
+class LayerNorm2d(nn.Module):
+    """LayerNorm across channels for 4D tensors (N, C, H, W)."""
+    def __init__(self, num_channels: int, eps: float = 1e-6):
+        super().__init__()
+        self.weight = nn.Parameter(torch.ones(num_channels))
+        self.bias = nn.Parameter(torch.zeros(num_channels))
+        self.eps = eps
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        mean = x.mean(1, keepdim=True)
+        var = (x - mean).pow(2).mean(1, keepdim=True)
+        x = (x - mean) / torch.sqrt(var + self.eps)
+        return self.weight[:, None, None] * x + self.bias[:, None, None]
 
 
-class ConvNeXtADClassifier(nn.Module):
-    """Alzheimer's classifier built on a ConvNeXt backbone.
+class DropPath(nn.Module):
+    """Stochastic depth per sample."""
+    def __init__(self, drop_prob: float = 0.0):
+        super().__init__()
+        self.drop_prob = drop_prob
 
-    This module wraps a ConvNeXt model from `timm` as a feature extractor and
-    adds a lightweight classifier head for binary classification (NC vs AD).
-    """
-    def __init__(self, model_name='convnext_base', num_classes=2, pretrained=True, dropout=0.5):
-        """Initialize the classifier with a ConvNeXt backbone.
-
-        Args:
-            model_name (str): ConvNeXt variant name (e.g., 'convnext_tiny', 'convnext_base').
-            num_classes (int): Number of output classes. Defaults to 2.
-            pretrained (bool): Whether to load ImageNet pre-trained weights.
-            dropout (float): Dropout probability used in the classifier head.
-        """
-        super(ConvNeXtADClassifier, self).__init__()
-
-        self.backbone = timm.create_model(
-            model_name,
-            pretrained=pretrained,
-            num_classes=0,
-            features_only=False,
-            global_pool='',
-            drop_path_rate=0.2
-        )
-
-        # Prefer explicit feature dim if available, fallback to probing forward
-        self.feature_dim = getattr(self.backbone, 'num_features', None)
-        if self.feature_dim is None:
-            with torch.no_grad():
-                dummy_input = torch.randn(1, 3, 224, 224)
-                features = self.backbone(dummy_input)
-                if isinstance(features, (list, tuple)):
-                    self.feature_dim = features[-1].shape[1]
-                else:
-                    self.feature_dim = features.shape[1]
-
-        self.global_pool = nn.AdaptiveAvgPool2d(1)
-
-        self.classifier = nn.Sequential(
-            nn.Dropout(dropout),
-            nn.Linear(self.feature_dim, 128),
-            nn.GELU(),
-            nn.Dropout(dropout),
-            nn.Linear(128, num_classes)
-        )
-
-    def forward(self, x):
-        """Compute logits for input images.
-
-        Args:
-            x (torch.Tensor): Input tensor of shape (batch, 3, H, W).
-
-        Returns:
-            torch.Tensor: Logits tensor of shape (batch, num_classes).
-        """
-        # Accept grayscale by repeating to 3 channels
-        if x.shape[1] == 1:
-            x = x.repeat(1, 3, 1, 1)
-
-        # Use forward_features when present for stability across timm versions
-        if hasattr(self.backbone, 'forward_features'):
-            features = self.backbone.forward_features(x)
-        else:
-            features = self.backbone(x)
-
-        if isinstance(features, (list, tuple)):
-            features = features[-1]
-
-        if len(features.shape) == 4:
-            features = self.global_pool(features).flatten(1)
-
-        logits = self.classifier(features)
-
-        return logits
-
-    def get_features(self, x):
-        """Extract pooled features from the ConvNeXt backbone.
-
-        Args:
-            x (torch.Tensor): Input tensor of shape (batch, 3, H, W).
-
-        Returns:
-            torch.Tensor: Feature tensor of shape (batch, feature_dim).
-        """
-        with torch.no_grad():
-            if hasattr(self.backbone, 'forward_features'):
-                features = self.backbone.forward_features(x)
-            else:
-                features = self.backbone(x)
-            if isinstance(features, (list, tuple)):
-                features = features[-1]
-            if len(features.shape) == 4:
-                features = self.global_pool(features).flatten(1)
-        return features
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.drop_prob == 0.0 or not self.training:
+            return x
+        keep_prob = 1.0 - self.drop_prob
+        shape = (x.shape[0],) + (1,) * (x.ndim - 1)
+        random_tensor = keep_prob + torch.rand(shape, dtype=x.dtype, device=x.device)
+        random_tensor.floor_()
+        return x / keep_prob * random_tensor
 
 
-def create_model(model_name='convnext_base', num_classes=2, pretrained=True, dropout=0.5):
-    """Factory for creating a ConvNeXtADClassifier.
+class ConvNeXtBlock(nn.Module):
+    """Core ConvNeXt block with depthwise conv and MLP head."""
+    def __init__(self, dim: int, drop_path: float = 0.0):
+        super().__init__()
+        self.dwconv = nn.Conv2d(dim, dim, kernel_size=7, padding=3, groups=dim)
+        self.norm = LayerNorm2d(dim)
+        self.pwconv1 = nn.Linear(dim, 4 * dim)
+        self.act = nn.GELU()
+        self.pwconv2 = nn.Linear(4 * dim, dim)
+        self.gamma = nn.Parameter(torch.ones(dim))
+        self.drop_path = DropPath(drop_path) if drop_path > 0.0 else nn.Identity()
 
-    Args:
-        model_name (str): ConvNeXt variant name.
-        num_classes (int): Number of classes for classification.
-        pretrained (bool): If True, load ImageNet weights for the backbone.
-        dropout (float): Dropout probability in the head.
-
-    Returns:
-        ConvNeXtADClassifier: Initialized model ready for training/inference.
-    """
-    model = ConvNeXtADClassifier(
-        model_name=model_name,
-        num_classes=num_classes,
-        pretrained=pretrained,
-        dropout=dropout
-    )
-    return model
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        shortcut = x
+        x = self.dwconv(x)
+        x = self.norm(x)
+        x = x.permute(0, 2, 3, 1)
+        x = self.pwconv1(x)
+        x = self.act(x)
+        x = self.pwconv2(x)
+        x = self.gamma * x
+        x = x.permute(0, 3, 1, 2)
+        x = shortcut + self.drop_path(x)
+        return x
 
 
-if __name__ == "__main__":
-    # basic test of the model
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"Using device: {device}")
-
-    model = create_model(model_name='convnext_base', num_classes=2, pretrained=True)
-    model = model.to(device)
-
-    dummy_input = torch.randn(2, 3, 224, 224).to(device)
-    output = model(dummy_input)
-
-    print(f"Model created successfully!")
-    print(f"Input shape: {dummy_input.shape}")
-    print(f"Output shape: {output.shape}")
-    print(f"Number of parameters: {sum(p.numel() for p in model.parameters()):,}")
-
-class Classifier(nn.Module):
-    """Lightweight classifier wrapper matching the expected external API.
-
-    Uses a ConvNeXt backbone from timm (tiny variant) with an adaptive average
-    pooling layer and a single linear classifier. Accepts grayscale inputs by
-    repeating the channel dimension to three.
-    """
-    def __init__(self, num_classes: int = 2, pretrained: bool = True, dropout: float = 0.5):
+class CustomConvNeXtOptemised(nn.Module):
+    """Custom ConvNeXt-Tiny-like network suitable for binary classification."""
+    def __init__(
+        self,
+        in_chans: int = 3,
+        num_classes: int = 2,
+        depths = [3, 3, 9, 3],
+        dims = [96, 192, 384, 768],
+        drop_path_rate: float = 0.1,
+        dropout: float = 0.3,
+    ):
         super().__init__()
 
-        self.backbone = timm.create_model(
-            "convnext_tiny",
-            pretrained=pretrained,
-            num_classes=0,
-            global_pool="",
+        # Downsampling stages
+        self.downsample_layers = nn.ModuleList()
+        stem = nn.Sequential(
+            nn.Conv2d(in_chans, dims[0], kernel_size=4, stride=4),
+            LayerNorm2d(dims[0]),
         )
+        self.downsample_layers.append(stem)
+        for i in range(3):
+            self.downsample_layers.append(
+                nn.Sequential(
+                    LayerNorm2d(dims[i]),
+                    nn.Conv2d(dims[i], dims[i + 1], kernel_size=2, stride=2),
+                )
+            )
 
-        self.feature_dim = getattr(self.backbone, "num_features", None)
-        if self.feature_dim is None:
-            # Conservative fallback in case of unusual timm variants
-            with torch.no_grad():
-                dummy = torch.randn(1, 3, 224, 224)
-                feats = self.backbone(dummy) if not hasattr(self.backbone, "forward_features") else self.backbone.forward_features(dummy)
-                if isinstance(feats, (list, tuple)):
-                    feats = feats[-1]
-                if feats.ndim == 4:
-                    feats = nn.AdaptiveAvgPool2d(1)(feats).flatten(1)
-                self.feature_dim = feats.shape[1]
+        # ConvNeXt stages with stochastic depth
+        dp_rates = [x.item() for x in torch.linspace(0, drop_path_rate, sum(depths))]
+        cur = 0
+        self.stages = nn.ModuleList()
+        for i in range(4):
+            blocks = [ConvNeXtBlock(dim=dims[i], drop_path=dp_rates[cur + j]) for j in range(depths[i])]
+            self.stages.append(nn.Sequential(*blocks))
+            cur += depths[i]
 
+        self.norm = LayerNorm2d(dims[-1])
         self.pool = nn.AdaptiveAvgPool2d(1)
-        self.dropout = nn.Dropout(p=dropout)
-        self.classifier = nn.Linear(self.feature_dim, num_classes)
+        self.dropout = nn.Dropout(dropout)
+        self.head = nn.Linear(dims[-1], num_classes)
 
-        nn.init.trunc_normal_(self.classifier.weight, std=0.02)
-        if self.classifier.bias is not None:
-            nn.init.constant_(self.classifier.bias, 0)
+        self.apply(self._init_weights)
+
+    def _init_weights(self, m: nn.Module):
+        if isinstance(m, nn.Linear):
+            nn.init.trunc_normal_(m.weight, std=0.02)
+            if m.bias is not None:
+                nn.init.zeros_(m.bias)
+        elif isinstance(m, nn.Conv2d):
+            nn.init.kaiming_normal_(m.weight, mode='fan_out', nonlinearity='relu')
+            if m.bias is not None:
+                nn.init.zeros_(m.bias)
+
+    def forward_features(self, x: torch.Tensor) -> torch.Tensor:
+        for i in range(4):
+            x = self.downsample_layers[i](x)
+            x = self.stages[i](x)
+        return self.norm(x)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if x.shape[1] == 1:
             x = x.repeat(1, 3, 1, 1)
+        x = self.forward_features(x)
+        x = self.pool(x).flatten(1)
+        x = self.dropout(x)
+        x = self.head(x)
+        return x
 
-        feats = self.backbone.forward_features(x) if hasattr(self.backbone, "forward_features") else self.backbone(x)
-        if isinstance(feats, (list, tuple)):
-            feats = feats[-1]
-        if feats.ndim == 4:
-            feats = self.pool(feats).flatten(1)
-        feats = self.dropout(feats)
-        return self.classifier(feats)
+
+# Optional: extend factory to support custom model name
+def create_custom_convnext_tiny(num_classes: int = 2, dropout: float = 0.3) -> nn.Module:
+    return CustomConvNeXtOptemised(in_chans=3, num_classes=num_classes, dropout=dropout)
