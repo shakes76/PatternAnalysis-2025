@@ -167,21 +167,137 @@ def load_hipmri_keras_slices(base_dir='./hipmri_study_open/keras_slices_data',
     return train_images, val_images, test_images
 
 
+def load_hipmri_with_masks(base_dir='./hipmri_study_open/keras_slices_data',
+                           normImage=True,
+                           target_size=(128, 128)):
+    """
+    Load HipMRI dataset with corresponding segmentation masks.
+    
+    Expects directory structure:
+        - keras_slices_train/ (images)
+        - keras_slices_seg_train/ (masks)
+        - keras_slices_validate/ (images)
+        - keras_slices_seg_validate/ (masks)
+        - keras_slices_test/ (images)
+        - keras_slices_seg_test/ (masks)
+    
+    Mask files should have '_seg' in the filename or be in separate _seg folders.
+    
+    Args:
+        base_dir: path to keras_slices_data directory
+        normImage: whether to normalize images (masks are not normalized)
+        target_size: tuple (height, width) to resize all images/masks
+    
+    Returns:
+        (train_images, train_masks), (val_images, val_masks), (test_images, test_masks)
+    """
+    print("="*70)
+    print("LOADING HipMRI DATASET WITH SEGMENTATION MASKS")
+    print("="*70)
+    print(f"Target image size: {target_size}")
+    
+    base_path = Path(base_dir)
+    
+    if not base_path.exists():
+        raise FileNotFoundError(f"Dataset directory not found: {base_path}")
+    
+    # Define folder paths for images
+    train_img_dir = base_path / 'keras_slices_train'
+    val_img_dir = base_path / 'keras_slices_validate'
+    test_img_dir = base_path / 'keras_slices_test'
+    
+    # Define folder paths for masks
+    train_mask_dir = base_path / 'keras_slices_seg_train'
+    val_mask_dir = base_path / 'keras_slices_seg_validate'
+    test_mask_dir = base_path / 'keras_slices_seg_test'
+    
+    print("\nScanning directories for images and masks...")
+    
+    # Get image files
+    train_img_files = sorted(glob.glob(str(train_img_dir / '**/*.nii*'), recursive=True))
+    val_img_files = sorted(glob.glob(str(val_img_dir / '**/*.nii*'), recursive=True))
+    test_img_files = sorted(glob.glob(str(test_img_dir / '**/*.nii*'), recursive=True))
+    
+    # Get mask files
+    train_mask_files = sorted(glob.glob(str(train_mask_dir / '**/*.nii*'), recursive=True))
+    val_mask_files = sorted(glob.glob(str(val_mask_dir / '**/*.nii*'), recursive=True))
+    test_mask_files = sorted(glob.glob(str(test_mask_dir / '**/*.nii*'), recursive=True))
+    
+    print(f"\nImages found:")
+    print(f"  Training:   {len(train_img_files)}")
+    print(f"  Validation: {len(val_img_files)}")
+    print(f"  Test:       {len(test_img_files)}")
+    
+    print(f"\nMasks found:")
+    print(f"  Training:   {len(train_mask_files)}")
+    print(f"  Validation: {len(val_mask_files)}")
+    print(f"  Test:       {len(test_mask_files)}")
+    
+    # Verify matching counts
+    if len(train_img_files) != len(train_mask_files):
+        print(f"Warning: Mismatch in training - {len(train_img_files)} images vs {len(train_mask_files)} masks")
+    if len(val_img_files) != len(val_mask_files):
+        print(f"Warning: Mismatch in validation - {len(val_img_files)} images vs {len(val_mask_files)} masks")
+    if len(test_img_files) != len(test_mask_files):
+        print(f"Warning: Mismatch in test - {len(test_img_files)} images vs {len(test_mask_files)} masks")
+    
+    # Load training data
+    print("\nLoading training images...")
+    train_images = load_data_2D(train_img_files, normImage=normImage, categorical=False, target_size=target_size)
+    print(f"  Shape: {train_images.shape}")
+    
+    print("Loading training masks...")
+    train_masks = load_data_2D(train_mask_files, normImage=False, categorical=False, target_size=target_size)
+    print(f"  Shape: {train_masks.shape}")
+    
+    # Load validation data
+    print("\nLoading validation images...")
+    val_images = load_data_2D(val_img_files, normImage=normImage, categorical=False, target_size=target_size)
+    print(f"  Shape: {val_images.shape}")
+    
+    print("Loading validation masks...")
+    val_masks = load_data_2D(val_mask_files, normImage=False, categorical=False, target_size=target_size)
+    print(f"  Shape: {val_masks.shape}")
+    
+    # Load test data
+    print("\nLoading test images...")
+    test_images = load_data_2D(test_img_files, normImage=normImage, categorical=False, target_size=target_size)
+    print(f"  Shape: {test_images.shape}")
+    
+    print("Loading test masks...")
+    test_masks = load_data_2D(test_mask_files, normImage=False, categorical=False, target_size=target_size)
+    print(f"  Shape: {test_masks.shape}")
+    
+    print("\n" + "="*70)
+    print("DATASET WITH MASKS LOADED SUCCESSFULLY")
+    print("="*70)
+    
+    return (train_images, train_masks), (val_images, val_masks), (test_images, test_masks)
+
+
 # Example usage
 if __name__ == "__main__":
-    # Example: Load HipMRI dataset from keras_slices_data
+    # Load HipMRI dataset with segmentation masks
     try:
-        train_data, val_data, test_data = load_hipmri_keras_slices(
+        (train_imgs, train_masks), (val_imgs, val_masks), (test_imgs, test_masks) = load_hipmri_with_masks(
             base_dir='./hipmri_study_open/keras_slices_data',
             normImage=True,
-            categorical=False
+            target_size=(128, 128)
         )
         
-        print("\nData statistics:")
-        print(f"  Training:   min={train_data.min():.3f}, max={train_data.max():.3f}, mean={train_data.mean():.3f}")
-        print(f"  Validation: min={val_data.min():.3f}, max={val_data.max():.3f}, mean={val_data.mean():.3f}")
-        print(f"  Test:       min={test_data.min():.3f}, max={test_data.max():.3f}, mean={test_data.mean():.3f}")
+        print("\nImage statistics:")
+        print(f"  Training:   min={train_imgs.min():.3f}, max={train_imgs.max():.3f}, mean={train_imgs.mean():.3f}")
+        print(f"  Validation: min={val_imgs.min():.3f}, max={val_imgs.max():.3f}, mean={val_imgs.mean():.3f}")
+        print(f"  Test:       min={test_imgs.min():.3f}, max={test_imgs.max():.3f}, mean={test_imgs.mean():.3f}")
+        
+        print("\nMask statistics:")
+        print(f"  Training:   unique values={np.unique(train_masks)}, shape={train_masks.shape}")
+        print(f"  Validation: unique values={np.unique(val_masks)}, shape={val_masks.shape}")
+        print(f"  Test:       unique values={np.unique(test_masks)}, shape={test_masks.shape}")
         
     except Exception as e:
         print(f"\nError: {e}")
         print("\nMake sure the HipMRI dataset is at ./hipmri_study_open/keras_slices_data/")
+        import traceback
+        traceback.print_exc()
+
