@@ -11,16 +11,84 @@ My final model achieved a **test accuracy of 78.1%** with a balanced confusion m
 
 The implemented model is based on the ConvNeXt architecture proposed by [Liu et al. (2022)](https://arxiv.org/abs/2201.03545). ConvNeXt modernizes the ConvNet architecture by introducing techniques from Vision Transformers, including **LayerNorm**, **inverted bottlenecks**, **depthwise convolutions**, and **GELU activation**.
 
-The custom implementation (`CustomConvNeXtOptemised`) follows a four-stage architecture:
+### **Core Components**
 
-1. **Stem Layer**: Initial 4×4 convolutional patch embedding with stride 4
-2. **Four Downsampling Stages**: Each stage progressively reduces spatial dimensions (224→56→28→14→7) while expanding channel depth (96→192→384→768)
-3. **ConvNeXt Blocks**: Each block uses:
-   - 7×7 depthwise convolution
-   - LayerNorm2d
-   - Inverted bottleneck MLP (1×1 conv followed by GELU activation)
-   - Residual connections with stochastic depth
-4. **Classification Head**: Global average pooling, dropout (0.3), and a linear layer for binary classification
+The custom implementation (`CustomConvNeXtOptemised`) follows a four-stage hierarchical architecture designed to extract multi-scale features from brain images:
+
+#### **1. Stem Layer (Patch Embedding)**
+
+The model begins with a **4×4 convolutional patch embedding** with stride 4, which acts as a spatial downsampling operation. This initial layer:
+- Takes a 224×224 input image
+- Reduces spatial resolution to 56×56
+- Expands channels from 3 (RGB) to 96
+- Applies LayerNorm2d immediately after convolution
+
+This patch-based approach is inspired by Vision Transformers, treating the image as a sequence of patches rather than pixel-by-pixel processing.
+
+#### **2. Four-Stage Hierarchical Architecture**
+
+The model employs four stages with progressive downsampling and channel expansion:
+
+| Stage | Spatial Dims | Channels | Block Count | Total Blocks |
+|-------|-------------|----------|-------------|--------------|
+| Stage 0 | 224 → 56 | 3 → 96 | Stem + 3 | 4 |
+| Stage 1 | 56 → 28 | 96 → 192 | 3 | 3 |
+| Stage 2 | 28 → 14 | 192 → 384 | 9 | 9 |
+| Stage 3 | 14 → 7 | 384 → 768 | 3 | 3 |
+
+Each stage consists of:
+1. **Downsampling Layer**: 2×2 convolution with stride 2, preceded by LayerNorm2d
+2. **ConvNeXt Blocks**: Variable number of blocks (3, 3, 9, 3 respectively) with increasing channel depth
+
+This hierarchical design allows the network to learn features at multiple scales—local textures in early stages and global structures in later stages.
+
+#### **3. ConvNeXt Block Architecture**
+
+Each ConvNeXt block (`ConvNeXtBlock`) implements a depthwise separable convolution followed by an inverted bottleneck MLP:
+
+**Forward Pass:**
+$$H_{out} = H_{in} + \text{DropPath}(\gamma \cdot \text{MLP}(\text{LayerNorm}(\text{DWConv}(H_{in}))))$$
+
+**Step-by-Step:**
+1. **Depthwise 7×7 Convolution** (`dwconv`): Applies a 7×7 depthwise-separable convolution with groups=dim, reducing parameters while maintaining a large receptive field (inspired by ViT's patch size)
+2. **LayerNorm2d**: Normalizes across channel dimension (C) while preserving spatial information
+3. **Inverted Bottleneck MLP**:
+   - Pointwise expansion: `Linear(dim → 4×dim)`
+   - GELU activation: Introduces non-linearity
+   - Pointwise contraction: `Linear(4×dim → dim)`
+4. **Gamma Scaling**: Learnable scaling parameter applied element-wise
+5. **Stochastic Depth** (`DropPath`): Randomly drops entire blocks during training with probability linearly increasing from 0.0 to 0.1 across the network, providing regularization
+6. **Residual Connection**: Adds shortcut to enable gradient flow in deep networks
+
+**Key Design Choices:**
+- **7×7 depthwise conv**: Mimics ViT's patch interaction mechanism in convolutional form
+- **Inverted bottleneck (expand 4×)**: Increases representational capacity while reducing computational cost
+- **GELU activation**: Replaces ReLU, providing smoother gradients (used in ViT/BERT)
+- **LayerNorm before MLP**: Improves training stability (ViT-style pre-norm)
+
+#### **4. Classification Head**
+
+The final classification architecture:
+- **LayerNorm2d**: Final normalization on stage 3 output
+- **Adaptive Average Pooling**: Globally pools feature maps to 1×1 spatial resolution
+- **Flatten**: Converts (batch, 768, 1, 1) to (batch, 768)
+- **Dropout (0.3)**: Prevents overfitting during training
+- **Linear Classifier**: 768-dimensional embedding mapped to 2 classes (AD vs NC)
+
+#### **5. Weight Initialization**
+
+The model uses sophisticated weight initialization strategies:
+- **Linear layers**: Truncated normal distribution with std=0.02 (ViT-style)
+- **Convolutional layers**: Kaiming normal (He initialization) for proper gradient flow
+
+### **Why ConvNeXt?**
+
+ConvNeXt bridges the gap between traditional CNNs and Vision Transformers by:
+1. **Efficiency**: Convolutions are more memory-efficient than self-attention on dense images
+2. **Inductive Bias**: Leverages spatial locality priors inherent to vision tasks
+3. **Modern Techniques**: Adopts ViT's best practices (LayerNorm, GELU, inverted bottlenecks)
+4. **Proven Performance**: Competes with ViT on ImageNet while using fewer resources
+5. **Medical Imaging Suitability**: Hierarchical feature extraction is well-suited for capturing multi-scale pathology in brain scans
 
 ## **How It Works**
 
