@@ -13,7 +13,7 @@ from dataset import create_data_loaders
 
 DATA_ROOT = "./OASIS"
 BATCH_SIZE = 8
-NUM_EPOCHS = 100
+NUM_EPOCHS = 5
 LEARNING_RATE = .001
 WEIGHT_DECAY = .00001
 PATIENCE = 10
@@ -269,7 +269,7 @@ class Trainer:
             "test_dice_mean": test_dice,
             "test_dice_per_class": test_dice_per_class,
             "min_dice": min_dice,
-            "target_achieved": min_dice >= 0.9
+            "target_achieved": bool(min_dice >= 0.9)
         }
 
         results_path = self.save_dir / "test_results.json"
@@ -301,7 +301,7 @@ class Trainer:
         """Load the best model checkpoint"""
         checkpoint_path = self.save_dir / "best_model.pth"
         if checkpoint_path.exists():
-            checkpoint = torch.load(checkpoint_path, map_location=self.device)
+            checkpoint = torch.load(checkpoint_path, map_location=self.device, weights_only=False)
             self.model.load_state_dict(checkpoint["model_state_dict"])
             print(f"Loaded best model from epoch {checkpoint["epoch"]}")
         else:
