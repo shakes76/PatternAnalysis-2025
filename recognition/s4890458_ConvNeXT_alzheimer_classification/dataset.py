@@ -26,7 +26,6 @@ class AlzheimerDataset(Dataset):
         self._load_data()
 
     def _load_data(self):
-        """Load all image paths and their labels."""
         split_dir = os.path.join(self.root_dir, self.split)
 
         for class_name in self.classes:
