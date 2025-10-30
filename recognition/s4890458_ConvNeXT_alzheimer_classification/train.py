@@ -22,15 +22,15 @@ class Config:
     """
     def __init__(self):
         self.data_dir = 'data'
-        self.batch_size = 128
-        self.num_workers = 8
+        self.batch_size = 32
+        self.num_workers = 4
 
         self.model_name = 'convnext_base'
         self.pretrained = True
-        self.dropout = 0.5
+        self.dropout = 0.2
 
         self.epochs = 10
-        self.lr = 1e-4
+        self.lr = 1e-5
         self.weight_decay = 1e-4
         self.patience = 10
         self.val_ratio = 0.1  
@@ -329,7 +329,9 @@ if __name__ == '__main__':
     print(f"Total parameters: {total_params:,}")
     print(f"Trainable parameters: {trainable_params:,}")
 
-    criterion = nn.CrossEntropyLoss()
+    # Class weights: index 0 -> AD, index 1 -> NC (see dataset classes)
+    class_weights = torch.tensor([2.0, 1.0], dtype=torch.float32, device=device)
+    criterion = nn.CrossEntropyLoss(weight=class_weights)
 
     if config.pretrained:
         print("Freezing backbone parameters for initial training...")
