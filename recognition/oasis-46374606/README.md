@@ -40,7 +40,7 @@ Config all set
 
 Dataloader & OASIS2D Dataset Pairing Check (self check implemented inside the file): `python src\dataset.py`
 
-Except Result:
+Example Result:
 ```bash
 === Building loaders ===
 split=train: batches=2

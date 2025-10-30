@@ -12,6 +12,8 @@ import torch.nn as nn
 from torch.utils.data import DataLoader
 from modules import UNet
 from dataset import build_dataloaders
+import math
+from torch.amp import autocast, GradScaler
 
 
 def load_config(path: str):
@@ -186,13 +188,12 @@ def train_one_epoch(
     scaler: Optional[torch.cuda.amp.GradScaler] = None,
 ):
     """
-    Train for one epoch and return the average training loss.
-
-    Returns:
-        float: average training loss for that epoch
+    Train for one epoch and return:
+        (average training loss for that epoch, number of samples actually seen)
     """
     model.train()
     total_loss = 0.0
+    seen = 0
 
     for imgs, masks in loader:
         imgs = imgs.to(device, non_blocking=True)
@@ -201,11 +202,10 @@ def train_one_epoch(
         optimizer.zero_grad(set_to_none=True)
 
         if scaler is not None:
-            # Mixed precision path (CUDA only)
-            with torch.cuda.amp.autocast():
+            # Mixed precision path (CUDA only) - new autocast API
+            with autocast('cuda', enabled=True):
                 logits = model(imgs)
                 loss = criterion(logits, masks)
-                
             scaler.scale(loss).backward()
             scaler.step(optimizer)
             scaler.update()
@@ -216,8 +216,9 @@ def train_one_epoch(
             optimizer.step()
 
         total_loss += float(loss.item())
+        seen += imgs.size(0)
 
-    return total_loss / max(len(loader), 1)
+    return total_loss / max(len(loader), 1), seen
 
 
 @torch.no_grad()
@@ -227,28 +228,27 @@ def evaluate(model: nn.Module, loader: Optional[DataLoader], device: torch.devic
     If loader is None or empty, return zeros.
 
     Returns:
-        Dict[str, Any]: Average dice, minimum dice, dice list
+        Dict[str, Any]: Average dice, minimum dice, dice list, and 'seen' sample count.
     """
     
     # If loader empty return 0
     if loader is None or len(loader) == 0:
-        return {"mean": 0.0, "min": 0.0, "per_class": [0.0] * num_classes}
+        return {"mean": 0.0, "min": 0.0, "per_class": [0.0] * num_classes, "seen": 0}
     
     # evaluation mode, disable training-specific behaviors
     model.eval()
     dice_batches: List[np.ndarray] = []
+    seen = 0
 
     for imgs, masks in loader:
         imgs = imgs.to(device, non_blocking=True)
         masks = masks.to(device, non_blocking=True)
         logits = model(imgs)
-        
-        # Collect dice by category for each batch
         dice_batches.append(compute_per_class_dice(logits, masks, num_classes))
+        seen += imgs.size(0)
     
-    # Average across batches to get per-class Dice
     dices = np.stack(dice_batches, axis=0).mean(axis=0)
-    return {"mean": float(dices.mean()), "min": float(dices.min()), "per_class": dices.tolist()}
+    return {"mean": float(dices.mean()), "min": float(dices.min()), "per_class": dices.tolist(), "seen": int(seen)}
 
 
 def save_checkpoint(state: Dict[str, Any], path: Path):
@@ -352,6 +352,20 @@ def main():
     train_loader = loaders["train"]
     val_loader = loaders.get("val", None)
     test_loader = loaders.get("test", None)
+    train_N = len(train_loader.dataset)
+    val_N   = len(val_loader.dataset)
+    bsz     = getattr(train_loader, "batch_size", None)
+    drop    = getattr(train_loader, "drop_last", False)
+
+    def expected_batches(N, bs, drop_last=False):
+        if bs is None: 
+            return "unknown"
+        return N // bs if drop_last else math.ceil(N / bs)
+
+    print(f"[info] train size={train_N} | batch_size={bsz} | "
+        f"expected_train_batches={expected_batches(train_N, bsz, drop)} (drop_last={drop})")
+    print(f"[info]   val size={val_N} | batch_size={bsz} | "
+        f"expected_val_batches={expected_batches(val_N, bsz, False)}")
 
     # Model
     mcfg, tcfg = cfg["model"], cfg["train"]
@@ -383,8 +397,9 @@ def main():
 
     # AMP scaler if exist
     use_amp = bool(tcfg.get("amp", True)) and device.type == "cuda"
-    scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
-
+    device_type = 'cuda' if device.type == 'cuda' else 'cpu'   # or just 'cuda' since use_amp implies cuda
+    scaler = GradScaler(device_type, enabled=use_amp)
+    
     # Save checkpoints
     save_dir = Path(tcfg.get("save_dir", "runs"))
     save_dir.mkdir(parents=True, exist_ok=True)
@@ -411,7 +426,7 @@ def main():
 
     # Self pre-check
     _ = one_batch_sanity_check(model, val_loader or train_loader, device, mcfg["num_classes"])
-
+    
     # Training loop
     epochs = int(tcfg.get("epochs", 50))
     history = {"train_loss": [], "val_mean_dice": [], "val_min_dice": []}
@@ -421,17 +436,24 @@ def main():
     for ep in range(1, epochs + 1):
         t0 = time.time()
 
-        train_loss = train_one_epoch(model, train_loader, optimizer, criterion, device, scaler)
+        train_loss, seen_train = train_one_epoch(model, train_loader, optimizer, criterion, device, scaler)
 
         # Use validation set if available; otherwise fall back to train set for metric visibility
         eval_loader = val_loader if val_loader is not None else train_loader
         eval_scope = "val" if val_loader is not None else "train"
         val_res = evaluate(model, eval_loader, device, mcfg["num_classes"])
 
-        # Book-keeping
+        # checkpoint
         history["train_loss"].append(train_loss)
         history["val_mean_dice"].append(val_res["mean"])
         history["val_min_dice"].append(val_res["min"])
+
+        # Print how many samples were actually seen this epoch
+        eval_N = val_N if eval_scope == "val" else train_N
+        print(f"[epoch {ep}] seen_train={seen_train}/{train_N} "
+              f"({seen_train/train_N*100:.1f}%) | batches={len(train_loader)}")
+        print(f"seen_{eval_scope}={val_res.get('seen',0)}/{eval_N} "
+              f"({(val_res.get('seen',0)/eval_N)*100:.1f}%) | batches={len(eval_loader)}")
 
         # Save best checkpoint based on min Dice across classes
         if val_res["min"] > best_min_dice:

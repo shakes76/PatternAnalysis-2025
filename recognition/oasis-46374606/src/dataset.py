@@ -434,6 +434,7 @@ if __name__ == "__main__":
     """
     import tempfile
     import shutil
+    from typing import List
 
     def _make_dummy_png(path: Path, value: int, H: int, W: int) -> None:
         """
