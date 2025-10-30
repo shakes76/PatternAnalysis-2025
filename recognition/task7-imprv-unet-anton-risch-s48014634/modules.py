@@ -318,7 +318,23 @@ class DeepSupervisionDiceLoss(nn.Module):
         for i, output in enumerate(predictions):
             if i < len(self.weights):
                 weight = self.weights[i]
-                loss = self.base_dice_loss(output, targets)
+                
+                # get spatial dimensions of output (batch_size, num_classes, h, w, d)
+                output_shape = output.shape[2:]  # (h, w, d)
+                target_shape = targets.shape[1:]  # (h, w, d)
+                
+                # downsample targets if output has smaller spatial dimensions
+                if output_shape != target_shape:
+                    # use nearest neighbor interpolation to preserve label values
+                    targets_downsampled = F.interpolate(
+                        targets.unsqueeze(1).float(),  # add channel dim for interpolation
+                        size=output_shape,
+                        mode='nearest'
+                    ).squeeze(1).long()  # remove channel dim and convert back to long
+                else:
+                    targets_downsampled = targets
+                
+                loss = self.base_dice_loss(output, targets_downsampled)
                 losses.append(weight * loss)
 
         # return weighted sum
