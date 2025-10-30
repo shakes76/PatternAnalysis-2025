@@ -251,7 +251,6 @@ The project requires the following python packages. See `requirements.txt` for e
 - tqdm (progress bars)
 - SimpleITK (orientation correction)
 - numpy (numerical operations)
-- pathlib (file path handling)
 - scipy (for evaluation metrics and training data image augmentation)
 
 All dependencies with specific versions are listed in `requirements.txt`. For reproducibility, it is recommended to use Python 3.12+ and install the exact versions specified in `requirements.txt`.
