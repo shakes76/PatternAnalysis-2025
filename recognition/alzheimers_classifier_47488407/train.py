@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import random
 from pathlib import Path
 
@@ -31,6 +32,12 @@ def parse_args():
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--weight-decay", type=float, default=1e-4)
     parser.add_argument("--warmup-epochs", type=int, default=5)
+    parser.add_argument(
+        "--warmup-lr-mult",
+        type=float,
+        default=0.1,
+        help="Starting learning-rate factor applied during warmup (e.g. 0.1 -> lr/10).",
+    )
     parser.add_argument("--num-workers", type=int, default=8)
     parser.add_argument("--amp", action="store_true", default=False)
     parser.add_argument("--device", type=str, default="cuda")
@@ -71,6 +78,25 @@ def parse_label_map(spec: str):
     return mapping
 
 
+def adjust_learning_rate(optimizer, base_lr, epoch, warmup_epochs, total_epochs, warmup_lr):
+    """Linearly warm up then cosine decay the learning rate."""
+    if warmup_epochs > 0 and epoch < warmup_epochs:
+        if warmup_epochs == 1:
+            lr = base_lr
+        else:
+            alpha = epoch / max(1, warmup_epochs - 1)
+            lr = warmup_lr + (base_lr - warmup_lr) * alpha
+    else:
+        if total_epochs <= warmup_epochs:
+            lr = base_lr
+        else:
+            progress = (epoch - warmup_epochs) / max(1, total_epochs - warmup_epochs)
+            lr = base_lr * 0.5 * (1.0 + math.cos(math.pi * progress))
+    for param_group in optimizer.param_groups:
+        param_group["lr"] = lr
+    return lr
+
+
 def train(args):
     """Main training loop: dataloaders, optimisation, evaluation and logging."""
     set_seed(args.seed)
@@ -107,8 +133,6 @@ def train(args):
     else:
         criterion = nn.CrossEntropyLoss()
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
-    # Cosine schedule keeps the learning rate smooth across long runs.
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, args.epochs))
     scaler = GradScaler(enabled=args.amp and device.type == "cuda")
     writer = SummaryWriter(log_dir=str(output_dir / "tensorboard"))
     checkpoints_dir = output_dir / "checkpoints"
@@ -117,6 +141,14 @@ def train(args):
     best_val_subject_acc = 0.0
 
     for epoch in range(args.epochs):
+        current_lr = adjust_learning_rate(
+            optimizer=optimizer,
+            base_lr=args.lr,
+            epoch=epoch,
+            warmup_epochs=args.warmup_epochs,
+            total_epochs=args.epochs,
+            warmup_lr=args.lr * args.warmup_lr_mult,
+        )
         train_loss, train_acc = run_train_epoch(
             model=model,
             dataloader=dataloaders["train"],
@@ -135,12 +167,12 @@ def train(args):
             epoch=epoch,
         )
         val_subject_acc = val_subject["subject_accuracy"]
-        scheduler.step()
         writer.add_scalar("loss/train", train_loss, epoch)
         writer.add_scalar("loss/val", val_loss, epoch)
         writer.add_scalar("acc/train", train_acc, epoch)
         writer.add_scalar("acc/val", val_acc, epoch)
         writer.add_scalar("acc/val_subject", val_subject_acc, epoch)
+        writer.add_scalar("lr", current_lr, epoch)
         print(
             f"Epoch {epoch+1}/{args.epochs} "
             f"train_loss={train_loss:.4f} val_loss={val_loss:.4f} "
@@ -156,7 +188,7 @@ def train(args):
                 "val_loss": float(val_loss),
                 "val_acc": float(val_acc),
                 "val_subject_acc": float(val_subject_acc),
-                "lr": float(optimizer.param_groups[0]["lr"]),
+                "lr": float(current_lr),
                 "val_subject_detail": val_subject["subjects"],
             }
         )
@@ -167,7 +199,6 @@ def train(args):
                 build_checkpoint_state(
                     model,
                     optimizer,
-                    scheduler,
                     scaler,
                     epoch,
                     best_val_subject_acc,
@@ -179,7 +210,6 @@ def train(args):
             build_checkpoint_state(
                 model,
                 optimizer,
-                scheduler,
                 scaler,
                 epoch,
                 best_val_subject_acc,
@@ -346,13 +376,12 @@ def aggregate_subject_predictions(dataset, probabilities):
     return subject_acc, subject_results
 
 
-def build_checkpoint_state(model, optimizer, scheduler, scaler, epoch, best_val_subject_acc):
+def build_checkpoint_state(model, optimizer, scaler, epoch, best_val_subject_acc):
     """Collect state required to resume training later."""
     return {
         "epoch": epoch,
         "model_state": model.state_dict(),
         "optimizer_state": optimizer.state_dict(),
-        "scheduler_state": scheduler.state_dict(),
         "scaler_state": scaler.state_dict() if scaler.is_enabled() else None,
         "best_val_subject_acc": best_val_subject_acc,
     }
