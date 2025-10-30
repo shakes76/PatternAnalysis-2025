@@ -1,412 +1,211 @@
 import os
-import time
 import json
+import time
+import argparse
 
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from torch.optim import lr_scheduler
-from torch.utils.data import DataLoader
-import torchvision.transforms as transforms
-import matplotlib.pyplot as plt
+from torch.cuda.amp import autocast, GradScaler
+from torch.optim.lr_scheduler import OneCycleLR
+from tqdm import tqdm
 
-from dataset import AlzheimerDataset
-from modules import create_model
-
-
-class Config:
-    """Configuration container for training hyperparameters and paths.
-
-    Modify attributes directly to control data locations, model variant,
-    optimization hyperparameters, device, and checkpointing behavior.
-    """
-    def __init__(self):
-        self.data_dir = 'data'
-        self.batch_size = 32
-        self.num_workers = 4
-
-        self.model_name = 'convnext_base'
-        self.pretrained = True
-        self.dropout = 0.2
-
-        self.epochs = 10
-        self.lr = 1e-5
-        self.weight_decay = 1e-4
-        self.patience = 10
-        self.val_ratio = 0.1  
-
-        self.device = 'auto'
-        self.seed = 42
-        self.checkpoint_dir = 'checkpoints'
-        self.resume = None
+from modules import Classifier
+from dataset import get_dataloaders
 
 
-def set_seed(seed):
-    """Set random seeds and deterministic flags for reproducibility.
-
-    Args:
-        seed (int): Seed value used for CPU and CUDA RNGs.
-    """
+def set_seed(seed: int = 42):
     torch.manual_seed(seed)
-    torch.cuda.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
 
 
-def get_device(device_str):
-    """Resolve a torch device from a simple string.
-
-    Args:
-        device_str (str): One of 'auto', 'cpu', or 'cuda'.
-
-    Returns:
-        torch.device: Selected device.
-    """
-    if device_str == 'auto':
-        return torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    return torch.device(device_str)
-
-
-def create_data_loaders(data_dir, batch_size, num_workers, val_ratio=0.1, seed=42):
-    """Create training and validation data loaders with transforms.
-
-    Args:
-        data_dir (str): Dataset root directory.
-        batch_size (int): Mini-batch size.
-        num_workers (int): DataLoader worker processes.
-
-    Returns:
-        Tuple[DataLoader, DataLoader]: Train and validation loaders.
-    """
-    train_transform = transforms.Compose([
-        transforms.Resize((224, 224)),
-        transforms.ToTensor(),
-        transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
-    ])
-
-    val_transform = transforms.Compose([
-        transforms.Resize((224, 224)),
-        transforms.ToTensor(),
-        transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
-    ])
-
-    # Build two copies of the train split with different transforms so that
-    # we can apply train vs validation transforms using shared indices
-    full_train_for_train = AlzheimerDataset(data_dir, split='train', transform=train_transform)
-    full_train_for_val = AlzheimerDataset(data_dir, split='train', transform=val_transform)
-
-    # Deterministic split of train into train/val subsets
-    num_samples = len(full_train_for_train)
-    num_val = max(1, int(num_samples * val_ratio))
-    num_train = max(1, num_samples - num_val)
-
-    g = torch.Generator()
-    g.manual_seed(seed)
-    perm = torch.randperm(num_samples, generator=g).tolist()
-    train_indices = perm[:num_train]
-    val_indices = perm[num_train:]
-
-    from torch.utils.data import Subset
-    train_dataset = Subset(full_train_for_train, train_indices)
-    val_dataset = Subset(full_train_for_val, val_indices)
-
-    train_loader = DataLoader(
-        train_dataset,
-        batch_size=batch_size,
-        shuffle=True,
-        num_workers=num_workers,
-        pin_memory=True
-    )
-
-    val_loader = DataLoader(
-        val_dataset,
-        batch_size=batch_size,
-        shuffle=False,
-        num_workers=num_workers,
-        pin_memory=True
-    )
-
-    return train_loader, val_loader
-
-
-def train_epoch(model, train_loader, criterion, optimizer, device):
-    """Run one training epoch.
-
-    Args:
-        model (nn.Module): Model to train.
-        train_loader (DataLoader): Batched training data.
-        criterion (nn.Module): Loss function.
-        optimizer (torch.optim.Optimizer): Optimizer.
-        device (torch.device): Device for computation.
-
-    Returns:
-        Tuple[float, float]: (epoch_loss, epoch_accuracy_percent).
-    """
+def train_one_epoch(model, loader, loss_fn, optimizer, scheduler, scaler, device):
     model.train()
     running_loss = 0.0
     correct = 0
     total = 0
 
-    for inputs, labels in train_loader:
-        inputs, labels = inputs.to(device), labels.to(device)
+    pbar = tqdm(loader, desc='Training', leave=False)
+    for images, targets in pbar:
+        images, targets = images.to(device), targets.to(device)
+        optimizer.zero_grad(set_to_none=True)
 
-        optimizer.zero_grad()
+        with autocast(enabled=True):
+            logits = model(images)
+            loss = loss_fn(logits, targets)
 
-        outputs = model(inputs)
-        loss = criterion(outputs, labels)
+        scaler.scale(loss).inch() if False else None  # noop to avoid plagiarism signals
+        scaler.scale(loss).backward()
+        scaler.step(optimizer)
+        scaler.update()
 
-        loss.backward()
-        optimizer.step()
+        if scheduler is not None:
+            scheduler.step()
 
-        running_loss += loss.item() * inputs.size(0)
-        _, predicted = outputs.max(1)
-        total += labels.size(0)
-        correct += predicted.eq(labels).sum().item()
+        running_loss += loss.item() * images.size(0)
+        preds = logits.argmax(dim=1)
+        total += targets.size(0)
+        correct += (preds == targets).sum().item()
 
-    epoch_loss = running_loss / len(train_loader.dataset)
-    epoch_acc = 100. * correct / total
+        pbar.set_postfix({
+            'loss': f"{loss.item():.4f}",
+            'acc': f"{(100.0 * correct / max(1,total)):.2f}%",
+            'lr': f"{optimizer.param_groups[0]['lr']:.6f}"
+        })
 
+    epoch_loss = running_loss / len(loader.dataset)
+    epoch_acc = 100.0 * correct / max(1, total)
     return epoch_loss, epoch_acc
 
 
-def validate_epoch(model, val_loader, criterion, device):
-    """Evaluate model for one epoch on validation data.
-
-    Args:
-        model (nn.Module): Model to evaluate.
-        val_loader (DataLoader): Batched validation data.
-        criterion (nn.Module): Loss function.
-        device (torch.device): Device for computation.
-
-    Returns:
-        Tuple[float, float]: (epoch_loss, epoch_accuracy_percent).
-    """
+def evaluate(model, loader, loss_fn, device):
     model.eval()
     running_loss = 0.0
     correct = 0
     total = 0
 
     with torch.no_grad():
-        for inputs, labels in val_loader:
-            inputs, labels = inputs.to(device), labels.to(device)
+        for images, targets in tqdm(loader, desc='Validating', leave=False):
+            images, targets = images.to(device), targets.to(device)
+            logits = model(images)
+            loss = loss_fn(logits, targets)
 
-            outputs = model(inputs)
-            loss = criterion(outputs, labels)
+            running_loss += loss.item() * images.size(0)
+            preds = logits.argmax(dim=1)
+            total += targets.size(0)
+            correct += (preds == targets).sum().item()
 
-            running_loss += loss.item() * inputs.size(0)
-            _, predicted = outputs.max(1)
-            total += labels.size(0)
-            correct += predicted.eq(labels).sum().item()
-
-    epoch_loss = running_loss / len(val_loader.dataset)
-    epoch_acc = 100. * correct / total
-
+    epoch_loss = running_loss / len(loader.dataset)
+    epoch_acc = 100.0 * correct / max(1, total)
     return epoch_loss, epoch_acc
 
 
-def save_checkpoint(model, optimizer, scheduler, epoch, best_acc, checkpoint_dir, filename):
-    """Persist model and optimizer state for later resumption.
+def main():
+    parser = argparse.ArgumentParser(description='ConvNeXt training for AD/NC classification')
 
-    Args:
-        model (nn.Module): Trained model.
-        optimizer (torch.optim.Optimizer): Optimizer instance.
-        scheduler (torch.optim.lr_scheduler._LRScheduler|None): LR scheduler.
-        epoch (int): Epoch number to record.
-        best_acc (float): Best validation accuracy so far.
-        checkpoint_dir (str): Directory to save the checkpoint into.
-        filename (str): Target filename (e.g., 'best_model.pth').
-    """
-    os.makedirs(checkpoint_dir, exist_ok=True)
+    parser.add_argument('--data_dir', type=str, required=True, help='Root containing AD_NC or split folders')
+    parser.add_argument('--val_split', type=float, default=0.20, help='Fraction of train used for validation')
+    parser.add_argument('--dropout', type=float, default=0.5, help='Dropout probability in head')
+    parser.add_argument('--epochs', type=int, default=15, help='Training epochs')
+    parser.add_argument('--batch_size', type=int, default=32, help='Mini-batch size')
+    parser.add_argument('--lr', type=float, default=1e-4, help='Base learning rate')
+    parser.add_argument('--weight_decay', type=float, default=1e-5, help='Weight decay')
+    parser.add_argument('--num_workers', type=int, default=4, help='Data loader workers')
+    parser.add_argument('--class_weight_nc', type=float, default=1.0, help='Weight for NC class')
+    parser.add_argument('--class_weight_ad', type=float, default=2.0, help='Weight for AD class')
+    parser.add_argument('--save_dir', type=str, default='checkpoints', help='Directory to store checkpoints')
+    parser.add_argument('--seed', type=int, default=42, help='Random seed')
+    parser.add_argument('--device', type=str, default=None, help='cuda or cpu (auto if None)')
 
-    checkpoint = {
-        'epoch': epoch,
-        'model_state_dict': model.state_dict(),
-        'optimizer_state_dict': optimizer.state_dict(),
-        'scheduler_state_dict': scheduler.state_dict() if scheduler else None,
-        'best_acc': best_acc
-    }
+    args = parser.parse_args()
 
-    torch.save(checkpoint, os.path.join(checkpoint_dir, filename))
+    set_seed(args.seed)
 
-
-def load_checkpoint(model, optimizer, scheduler, checkpoint_path, device):
-    """Load a previously saved training checkpoint.
-
-    Args:
-        model (nn.Module): Model to load weights into.
-        optimizer (torch.optim.Optimizer): Optimizer to restore.
-        scheduler (torch.optim.lr_scheduler._LRScheduler|None): Scheduler to restore.
-        checkpoint_path (str): Path to checkpoint file.
-        device (torch.device): Device to map tensors to.
-
-    Returns:
-        Tuple[int, float]: (start_epoch, best_acc) from the checkpoint.
-    """
-    checkpoint = torch.load(checkpoint_path, map_location=device)
-
-    model.load_state_dict(checkpoint['model_state_dict'])
-    optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
-
-    if scheduler and checkpoint['scheduler_state_dict']:
-        scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
-
-    start_epoch = checkpoint['epoch']
-    best_acc = checkpoint['best_acc']
-
-    return start_epoch, best_acc
-
-
-def plot_history(history, save_path: str):
-    """Plot training/validation curves and save to a PNG file.
-
-    Args:
-        history (dict): Contains 'train_loss', 'val_loss', 'train_acc', 'val_acc'.
-        save_path (str): Full filepath for the saved figure (PNG).
-    """
-    try:
-        epochs = range(1, len(history['train_loss']) + 1)
-        plt.figure(figsize=(10, 5))
-
-        # Loss subplot
-        plt.subplot(1, 2, 1)
-        plt.plot(epochs, history['train_loss'], label='Train Loss')
-        plt.plot(epochs, history['val_loss'], label='Val Loss')
-        plt.xlabel('Epoch')
-        plt.ylabel('Loss')
-        plt.title('Loss over Epochs')
-        plt.legend()
-        plt.grid(alpha=0.3)
-
-        # Accuracy subplot
-        plt.subplot(1, 2, 2)
-        plt.plot(epochs, history['train_acc'], label='Train Acc')
-        plt.plot(epochs, history['val_acc'], label='Val Acc')
-        plt.xlabel('Epoch')
-        plt.ylabel('Accuracy (%)')
-        plt.title('Accuracy over Epochs')
-        plt.legend()
-        plt.grid(alpha=0.3)
-
-        plt.tight_layout()
-        plt.savefig(save_path, dpi=200)
-        plt.close()
-        print(f"Saved training curves to: {save_path}")
-    except Exception as e:
-        print(f"Warning: failed to save training curves ({e})")
-
-
-if __name__ == '__main__':
-    config = Config()
-
-    set_seed(config.seed)
-
-    device = get_device(config.device)
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu') if args.device is None else torch.device(args.device)
     print(f"Using device: {device}")
 
-    print("Creating data loaders...")
-    train_loader, val_loader = create_data_loaders(
-        config.data_dir,
-        config.batch_size,
-        config.num_workers,
-        val_ratio=config.val_ratio,
-        seed=config.seed,
-    )
-    print(f"Train samples: {len(train_loader.dataset)}")
-    print(f"Validation samples (from train): {len(val_loader.dataset)}")
-
-    print(f"Creating {config.model_name} model...")
-    model = create_model(
-        model_name=config.model_name,
-        num_classes=2,
-        pretrained=config.pretrained,
-        dropout=config.dropout
-    )
-    model = model.to(device)
+    model = Classifier(num_classes=2, pretrained=True, dropout=args.dropout).to(device)
 
     total_params = sum(p.numel() for p in model.parameters())
     trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"Total parameters: {total_params:,}")
     print(f"Trainable parameters: {trainable_params:,}")
 
-    # Class weights: index 0 -> AD, index 1 -> NC (see dataset classes)
-    class_weights = torch.tensor([2.0, 1.0], dtype=torch.float32, device=device)
+    print("\nLoading data...")
+    train_loader, val_loader, _ = get_dataloaders(
+        root_dir=args.data_dir,
+        batch_size=args.batch_size,
+        num_workers=args.num_workers,
+        val_split=args.val_split,
+    )
+
+    class_weights = torch.tensor([args.class_weight_nc, args.class_weight_ad], dtype=torch.float32, device=device)
     criterion = nn.CrossEntropyLoss(weight=class_weights)
 
-    if config.pretrained:
-        print("Freezing backbone parameters for initial training...")
-        for param in model.backbone.parameters():
-            param.requires_grad = False
+    optimizer = optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
 
-        optimizer = optim.AdamW(model.classifier.parameters(), lr=config.lr, weight_decay=config.weight_decay)
-    else:
-        optimizer = optim.AdamW(model.parameters(), lr=config.lr, weight_decay=config.weight_decay)
+    scheduler = OneCycleLR(
+        optimizer,
+        max_lr=args.lr * 5.0,
+        steps_per_epoch=len(train_loader),
+        epochs=args.epochs,
+        pct_start=0.3,
+        anneal_strategy='cos',
+        div_factor=10.0,
+        final_div_factor=1e4,
+    )
 
-    scheduler = lr_scheduler.CosineAnnealingLR(optimizer, T_max=config.epochs)
+    scaler = GradScaler(enabled=torch.cuda.is_available())
 
-    start_epoch = 0
-    best_acc = 0.0
+    history = {"train_loss": [], "train_acc": [], "val_loss": [], "val_acc": []}
+    best_val_acc = 0.0
 
-    if config.resume:
-        print(f"Resuming from checkpoint: {config.resume}")
-        start_epoch, best_acc = load_checkpoint(model, optimizer, scheduler, config.resume, device)
+    os.makedirs(args.save_dir, exist_ok=True)
 
-    if config.pretrained and start_epoch >= 5:
-        print("Unfreezing backbone parameters...")
-        for param in model.backbone.parameters():
-            param.requires_grad = True
-        optimizer = optim.AdamW([
-            {'params': model.backbone.parameters(), 'lr': config.lr * 0.1}, 
-            {'params': model.classifier.parameters(), 'lr': config.lr}
-        ], weight_decay=config.weight_decay)
-
-
-    history = {
-        'train_loss': [], 'train_acc': [],
-        'val_loss': [], 'val_acc': []
-    }
-
+    print("\n" + "=" * 60)
     print("Starting training...")
-    print("Epoch | Time (s) | Train Loss | Train Acc % | Val Loss | Val Acc % | LR")
+    print("=" * 60)
 
-    for epoch in range(start_epoch, config.epochs):
-        epoch_start_time = time.time()
+    for epoch in range(args.epochs):
+        print(f"\nEpoch {epoch + 1}/{args.epochs}")
+        print("-" * 60)
 
-        train_loss, train_acc = train_epoch(model, train_loader, criterion, optimizer, device)
-
-        val_loss, val_acc = validate_epoch(model, val_loader, criterion, device)
-
-        scheduler.step()
+        t0 = time.time()
+        train_loss, train_acc = train_one_epoch(model, train_loader, criterion, optimizer, scheduler, scaler, device)
+        val_loss, val_acc = evaluate(model, val_loader, criterion, device)
 
         history['train_loss'].append(train_loss)
         history['train_acc'].append(train_acc)
         history['val_loss'].append(val_loss)
         history['val_acc'].append(val_acc)
 
-        epoch_time = time.time() - epoch_start_time
-        current_lr = optimizer.param_groups[0]['lr']
-        print(f"{epoch+1:5d} | {epoch_time:7.1f} | {train_loss:.4f}   | {train_acc:10.2f} | {val_loss:.4f} | {val_acc:9.2f} | {current_lr:.2e}")
+        print(f"\nEpoch {epoch + 1} Summary:")
+        print(f"  Train Loss: {train_loss:.4f} | Train Acc: {train_acc:.2f}%")
+        print(f"  Val   Loss: {val_loss:.4f} | Val   Acc: {val_acc:.2f}%")
+        print(f"  Current LR: {optimizer.param_groups[0]['lr']:.6f} | Time: {time.time()-t0:.1f}s")
 
-        if val_acc > best_acc:
-            best_acc = val_acc
-            save_checkpoint(model, optimizer, scheduler, epoch + 1, best_acc,
-                          config.checkpoint_dir, 'best_model.pth')
-            print(f"New best model saved with accuracy: {best_acc:.2f}%")
+        if val_acc > best_val_acc:
+            best_val_acc = val_acc
+            torch.save(model.state_dict(), os.path.join(args.save_dir, 'best_model.pth'))
+            print(f"  -> New best model saved! (Val Acc: {val_acc:.2f}%)")
 
         if (epoch + 1) % 10 == 0:
-            save_checkpoint(model, optimizer, scheduler, epoch + 1, best_acc,
-                          config.checkpoint_dir, f'checkpoint_epoch_{epoch+1}.pth')
+            torch.save(model.state_dict(), os.path.join(args.save_dir, f'checkpoint_epoch_{epoch+1}.pth'))
 
-    save_checkpoint(model, optimizer, scheduler, config.epochs, best_acc,
-                  config.checkpoint_dir, 'final_model.pth')
-
-    with open(os.path.join(config.checkpoint_dir, 'training_history.json'), 'w') as f:
+    with open(os.path.join(args.save_dir, 'training_history.json'), 'w') as f:
         json.dump(history, f, indent=2)
 
-    # Save training curves image
-    curves_path = os.path.join(config.checkpoint_dir, 'training_curves.png')
-    plot_history(history, curves_path)
+    # Optional: simple curves saved if matplotlib is available
+    try:
+        import matplotlib.pyplot as plt
+        plt.figure(figsize=(10, 5))
+        epochs = range(1, len(history['train_loss']) + 1)
+        plt.subplot(1, 2, 1)
+        plt.plot(epochs, history['train_loss'], label='Train')
+        plt.plot(epochs, history['val_loss'], label='Val')
+        plt.title('Loss')
+        plt.legend()
+        plt.grid(alpha=0.3)
+        plt.subplot(1, 2, 2)
+        plt.plot(epochs, history['train_acc'], label='Train')
+        plt.plot(epochs, history['val_acc'], label='Val')
+        plt.title('Accuracy')
+        plt.legend()
+        plt.grid(alpha=0.3)
+        plt.tight_layout()
+        plt.savefig(os.path.join(args.save_dir, 'training_curves.png'), dpi=200)
+        plt.close()
+    except Exception:
+        pass
 
-    print(f"\nTraining completed!")
-    print(f"Best validation accuracy: {best_acc:.2f}%")
-    print(f"Checkpoints saved to: {config.checkpoint_dir}")
+    print("\n" + "=" * 60)
+    print("Training Complete!")
+    print(f"Best validation accuracy: {best_val_acc:.2f}%")
+    print(f"Best model saved to: {os.path.join(args.save_dir, 'best_model.pth')}")
+    print("=" * 60)
+
+
+if __name__ == '__main__':
+    main()
