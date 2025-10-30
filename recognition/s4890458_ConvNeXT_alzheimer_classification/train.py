@@ -33,6 +33,7 @@ class Config:
         self.lr = 1e-4
         self.weight_decay = 1e-4
         self.patience = 10
+        self.val_ratio = 0.1  # fraction of train set used for validation
 
         self.device = 'auto'
         self.seed = 42
@@ -67,7 +68,7 @@ def get_device(device_str):
     return torch.device(device_str)
 
 
-def create_data_loaders(data_dir, batch_size, num_workers):
+def create_data_loaders(data_dir, batch_size, num_workers, val_ratio=0.1, seed=42):
     """Create training and validation data loaders with transforms.
 
     Args:
@@ -93,8 +94,25 @@ def create_data_loaders(data_dir, batch_size, num_workers):
         transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
     ])
 
-    train_dataset = AlzheimerDataset(data_dir, split='train', transform=train_transform)
-    val_dataset = AlzheimerDataset(data_dir, split='test', transform=val_transform)
+    # Build two copies of the train split with different transforms so that
+    # we can apply train vs validation transforms using shared indices
+    full_train_for_train = AlzheimerDataset(data_dir, split='train', transform=train_transform)
+    full_train_for_val = AlzheimerDataset(data_dir, split='train', transform=val_transform)
+
+    # Deterministic split of train into train/val subsets
+    num_samples = len(full_train_for_train)
+    num_val = max(1, int(num_samples * val_ratio))
+    num_train = max(1, num_samples - num_val)
+
+    g = torch.Generator()
+    g.manual_seed(seed)
+    perm = torch.randperm(num_samples, generator=g).tolist()
+    train_indices = perm[:num_train]
+    val_indices = perm[num_train:]
+
+    from torch.utils.data import Subset
+    train_dataset = Subset(full_train_for_train, train_indices)
+    val_dataset = Subset(full_train_for_val, val_indices)
 
     train_loader = DataLoader(
         train_dataset,
@@ -290,9 +308,15 @@ if __name__ == '__main__':
     print(f"Using device: {device}")
 
     print("Creating data loaders...")
-    train_loader, val_loader = create_data_loaders(config.data_dir, config.batch_size, config.num_workers)
+    train_loader, val_loader = create_data_loaders(
+        config.data_dir,
+        config.batch_size,
+        config.num_workers,
+        val_ratio=config.val_ratio,
+        seed=config.seed,
+    )
     print(f"Train samples: {len(train_loader.dataset)}")
-    print(f"Validation samples: {len(val_loader.dataset)}")
+    print(f"Validation samples (from train): {len(val_loader.dataset)}")
 
     print(f"Creating {config.model_name} model...")
     model = create_model(
