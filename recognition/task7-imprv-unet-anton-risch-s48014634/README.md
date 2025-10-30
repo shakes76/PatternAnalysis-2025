@@ -20,7 +20,7 @@ The implementation focuses on 3D medical image processing with proper data prepr
 - total samples of 211 volumes across 38 unique cases
 - data split of 163 training volumes (77% of 211), 48 test volumes (23% of 211)
 
-_Dataset: Dowling, J., & Greer, P. (2021). Labelled weekly MR images of the male pelvis. v2. CSIRO. Data Collection. https://doi.org/10.25919/45t8-p065_
+**Dataset**: Dowling, J., & Greer, P. (2021). Labelled weekly MR images of the male pelvis. v2. CSIRO. Data Collection. https://doi.org/10.25919/45t8-p065
 
 ### preprocessing pipeline
 
