@@ -1,0 +1,52 @@
+# =========================
+# Python
+# =========================
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.ipynb_checkpoints/
+
+# =========================
+# Environments & IDE
+# =========================
+.venv/
+env/
+venv/
+.vscode/
+.idea/
+
+# =========================
+# Data (do NOT commit datasets per brief)
+# =========================
+recognition/**/data/**
+!recognition/**/data/.gitkeep
+
+# Allow small samples if needed for documentation
+!recognition/**/data/train/sample_*.jpg
+!recognition/**/data/test/sample_*.jpg
+!recognition/**/data/train/sample_*.csv
+!recognition/**/data/test/sample_*.csv
+
+# =========================
+# Model weights, outputs, and logs
+# =========================
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.tflite
+*.npz
+*.npy
+checkpoints/
+outputs/
+logs/
+wandb/
+lightning_logs/
+
+# =========================
+# Figures (KEEP for README)
+# =========================
+# Explicitly allow all result plots and figures
+!figures/**
+!recognition/**/figures/**
