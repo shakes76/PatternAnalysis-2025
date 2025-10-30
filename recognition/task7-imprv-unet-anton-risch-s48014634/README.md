@@ -74,7 +74,7 @@ test_mr, test_labels = dataset.load_images_3D(
 ### testing data loading
 
 ```bash
-python3 test/load_data.py
+python test/load_data.py
 ```
 
 ## training
@@ -84,7 +84,7 @@ python3 test/load_data.py
 To train the 3D UNet model on the full dataset:
 
 ```bash
-python3 train.py
+python train.py
 ```
 
 ### training configuration
@@ -115,7 +115,7 @@ For a quick test run to verify the pipeline works:
 
 1. In `train.py`, modify `NUM_EPOCHS = 100` to `NUM_EPOCHS = 3`
 2. In `train.py`, modify `INIT_FEATURES = 64` to `INIT_FEATURES = 32`
-3. Run: `python3 train.py`
+3. Run: `python train.py`
 
 ### outputs
 
