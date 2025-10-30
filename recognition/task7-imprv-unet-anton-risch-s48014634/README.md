@@ -217,6 +217,7 @@ The baseline model was evaluated on 3 sample test volumes, showing consistent pe
 - SimpleITK (orientation correction)
 - numpy (numerical operations)
 - pathlib (file path handling)
+- scipy (for evaluation metrics and training data image augmentation)
 
 ## installation
 
