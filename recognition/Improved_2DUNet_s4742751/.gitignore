@@ -1,0 +1,12 @@
+# python cache
+__pycache__/
+*.pyc
+
+.venv/
+
+
+# data folder
+hipmri_data/
+
+2DUnet_trained.pth
+*.pth
