@@ -48,7 +48,7 @@ def list_images(path: Path):
     """
     if path.is_file():
         return [path]
-    exts = {".png"}
+    exts = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
     return sorted([p for p in path.rglob("*") if p.suffix.lower() in exts])
 
 
@@ -112,10 +112,9 @@ def main():
     # Build model
     device = select_device_auto()
     model = UNet(
-        in_channels=mcfg.get("in_channels", 1),
-        num_classes=mcfg.get("num_classes", 4),
-        base_channels=mcfg.get("base_channels", 32),
-        bilinear=mcfg.get("bilinear", True),
+        input_channel=mcfg.get("in_channels", 1),
+        num_class=mcfg.get("num_classes", 4),
+        base_channel=mcfg.get("base_channels", 32)
     ).to(device)
     model.load_state_dict(state)
     model.eval()

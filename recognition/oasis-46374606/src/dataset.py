@@ -17,7 +17,7 @@ def list_images(p: Path, recursive: bool = True):
     Returns:
         List[Path]: Sorted list of PNG file paths.
     """
-    exts = {".png"}
+    exts = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
     files = p.rglob("*") if recursive else p.glob("*")
     return [f for f in sorted(files) if f.is_file() and f.suffix.lower() in exts]
 
@@ -171,7 +171,7 @@ class OASIS2DSegDataset(Dataset):
             self.value2index = {v: i for i, v in enumerate(uniq)}
         elif auto_remap_labels:
             # Auto-collect unique raw values from first few masks
-            sample_n = min(64, len(self.masks))
+            sample_n = len(self.masks)
             uniq_set = set()
             for p in self.masks[:sample_n]:
                 m = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)

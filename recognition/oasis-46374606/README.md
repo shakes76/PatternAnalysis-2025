@@ -1,19 +1,71 @@
-# 2D OASIS Brain Dataset with UNet
-The first stage I am aiming to solve the 2D OASIS brain data set with **improved UNet**.
+# 2D OASIS Brain Dataset Segmentation With Improved UNet
 
-If possbile I will then try to solve the 3D dataset with the 3D improved UNet.
+The first stage I am aiming to solve the 2D OASIS brain data set with **improved UNet**. If possbile I will then try to solve the 3D dataset with the 3D improved UNet.
 
-Aims: The goal for 2D OASIS problem should have all labels with a minimum Dice similarity coefficient of 0.9 on the test set.
+**Aims:** The goal for 2D OASIS problem should have all labels with a minimum Dice similarity coefficient of 0.9 on the test set.
 
-The src fold has been created with required files:
-- modules.py
-- dataset.py
-- train.py
-- predict.py
-- README.MD
+oasis-46374606/
+├── README.md
+├── 
+├── .gitignore
+├── configs/
+│   └── default.yaml配置
+├── data (ignored)/
+├── runs/
+│   ├── 
+├── src/
+│   ├── modules.py
+│   ├── train.py
+│   ├── predict.py
+│   ├── dataset.py
+
+## Design Overview
+The first idea is to build up a normal UNet with all functions processed successfuly as a baseline. And then make improvements on its original strucutre.
+
+**Architecture:**
+- Downsampling (encoder): `MaxPool 2×2 → Double Convolution 32→64→128→256→512`; extracts higher-level semantics and expands the effective receptive field. 
+  - Double Convolution: `3×3 Conv → Normalization → ReLU → 3×3 Conv → Normalization → ReLU`; use `padding=1` to keep H/W unchanged and capture local patterns (input H/W ideally divisible by `16` for four pools). 
+- Upsampling (decoder): `2D Transposed Convolution (2×2) → Concatenate (skip) → Double Convolution 512→256→128→64→32`; restores spatial detail while fusing encoder features (ensure skip tensors align via resize/crop if needed). 
+- Bottleneck: `DoubleConv @512`; aggregates deepest context before decoding. 
+- Outconv (Head): `1×1 Conv → num_classes`; outputs per-pixel logits without changing spatial resolution. 
+- Inference activations: multi-class → `softmax`; binary → `sigmoid` (+ threshold). 
+
+**Loss (baseline):** Cross-Entropy + Soft Dice per class, averaged.
+- Multi-class logits → softmax for Dice term.
+- Ignore pixels with value 255 in both CE and Dice masks.
+
+### Improvement
+- Residual blocks: Replace DoubleConv with a residual block which could improves its gradient flow and boundary consistency. (modules.py)
+- Instance Normalisation: Swap batchNorm for InstanceNorm. It makes training process more stable. (modules.py)
+- Spatial Dropout: Add Dropout2d inside blocks, reduce overfitting problem in deeper stage.
+- Deep supervision: Add 1x1 heads at multiple decoder scales and upsample to full size to have better gradient flow, faster convergence， improved accuracy, and regularization effect.
+
+
+- , uses residual blocks to replace normal conv block to create a better context propgration.
+- Dropout layers, reduce overfitting problem.
+- Uses instance normalization instead of batch normalization. to have a stable training with small batch size.
+- Deep supervision, segmentation layers at multiple levels combined via elementwise summation. to have better gradient flow, faster convergence, improved accuracy, and regularization effect.
+
+
+### modules.py
+Implemented a baseline 2D U-Net (encoder–decoder with skip connections).
+
+
+### src/dataset.py
+Implemented a train/val/test loaders that pair image–mask by filename stem, preprocess to [H × W], and normalize intensities. Labels are mapped to contiguous IDs [0..C-1] and 255 is reserved as ignore_index. Includes a self-check mode to verify pairing, label mapping, and basic stats.
+
+
+### src/train.py
+Runs the training/validation loop for 2D U-Net with CE + Dice and AdamW (optional AMP on CUDA). Automatically selects device (CUDA → MPS → CPU), reads YAML config, logs per-epoch metrics, and saves best.ckpt by validation min-Dice with curves plotted.
+
+
+### src/predict.py
+Restores the model from the training checkpoint and performs batch inference, producing semantic masks (and optional overlays). Reuses the saved config to ensure preprocessing consistency.
+
+
+
 
 The configs fold has been created with basic configs in `default.yaml`.
-
 Basic configuration check: `python src/train.py --config configs/default.yaml --dry-run`
 
 Except Result:
@@ -36,7 +88,6 @@ test_masks  : OASIS\keras_png_slices_seg_test  ->  Exist
   lr             : 0.001
 Config all set
 ```
-
 
 Dataloader & OASIS2D Dataset Pairing Check (self check implemented inside the file): `python src\dataset.py`
 
@@ -75,9 +126,9 @@ train classes: [0, 1, 2]
 Self-check complete.
 ```
 
-
 Sanity check before training: `python src/train.py --config configs/default.yaml --dry-run`
 
+Example Result:
 ```bash
 == Path sanity check ==
 root: .  ->  EXISTS
@@ -101,43 +152,30 @@ test_masks  : OASIS\keras_png_slices_seg_test  ->  EXISTS
   amp            : True
   augment        : True
   save_dir       : runs
+[info] train size=9664 | batch_size=4 | expected_train_batches=2416 (drop_last=False)
+[info]   val size=1120 | batch_size=4 | expected_val_batches=280
 Sanity checks passed. Exiting.
 ```
 
+Training: `python src/train.py --config configs/default.yaml`
 
-## Design Overview
-The first idea is to build up a normal UNet with all functions processed successfuly and then make improvements on its original strucutre.
--> Encoder (Downsample: DoubleConv + MaxPool ×4; channels 32→64→128→256→512)
--> Bottleneck (DoubleConv @512)
--> Decoder (Upsample: TransposedConv ×4 + skip concat; channels 512→256→128→64→32)
--> OutConv 1×1 -> Logits (num_classes)
+After training under direct runs/ you should see
+```
+runs/
+  /best.ckpt
+  /last.ckpt
+  /curves.png
+  /history.json
+```
 
-- Double Convolution: `3×3 Conv → Normalization → ReLU → 3×3 Conv → Normalization → ReLU`; use `padding=1` to keep H/W unchanged and capture local patterns.
-- Downsampling (encoder): `MaxPool 2×2 → Double Convolution`; extracts higher-level semantics and expands the effective receptive field.
-- Upsampling (decoder): `2D Transposed Convolution → Concatenate (skip) → Double Convolution`; restores spatial detail while fusing encoder features.
-- Output projection: `1×1 Conv → num_classes`; maps features to per-class logits.
-- Inference activations: multi-class → `softmax`; binary → `sigmoid` (+ threshold).
+You can use the command: `python src/train.py --config configs/default.yaml --test-only --ckpt runs/best.ckpt` to check the Dice, mean/min for per-class.
 
+Example:
+```
+[info] train size=9664 | batch_size=4 | expected_train_batches=2416 (drop_last=False)
+[info]   val size=1120 | batch_size=4 | expected_val_batches=280
+Per-class Dice: 0.9989 0.9388 0.9404 0.9598
+Mean Dice: 0.9595 | Min Dice: 0.9388
+```
 
-## Channel Plan & Spatial Scales
-- Encoder (channels ↑, resolution ↓): `32 → 64 → 128 → 256 → 512`
-- Decoder (channels ↓, resolution ↑): `512 → 256 → 128 → 64 → 32`
-- Skip connections: at each decoder level, concatenate (along channels) with the encoder feature map of the same spatial size before the Double Convolution.
-- Size alignment: ensure input H/W are divisible by `2^4=16` (for four pools), or crop/resize so encoder–decoder sizes match.
-
-### modules.py
-It involves a baseline 2D UNet (encoder - decoder with skip connections).
-
-
-### src/dataset.py
-It involves a dataloader for train/val/test by paired their image-mask by filename stem. It preprocessing the images into [H x W], and normalize image intensities. The train is shuffled and used for optimization, val/test are used for evaluation only.
-
-
-### src/train.py
-It runs a 2D Unet training loop with CE + Dice loss and optimizer adamW (optional amp on cuda). The device is auto select with CUDA -> MPS -> CPU. It reads YAML config, logs per-epoch metrics, and saves best.ckpt by validation min-Dice.
-
-
-### src/predict.py
-Loads the train.py checkpoint to restore the UNet and perform batch inference, producing semantic segmentation masks.
-
-# Improvement
+python src\predict.py --ckpt runs\best.ckpt --input OASIS/keras_png_slices_test --output runs\preds --overlay

@@ -13,7 +13,6 @@ from torch.utils.data import DataLoader
 from modules import UNet
 from dataset import build_dataloaders
 import math
-from torch.amp import autocast, GradScaler
 
 
 def load_config(path: str):
@@ -104,32 +103,43 @@ class DiceLoss(nn.Module):
     """
     Multi-class Dice loss (macro-average) over softmax probabilities and one-hot targets.
     """
-    def __init__(self, eps: float = 1e-6):
+    def __init__(self, eps: float = 1e-6, ignore_index: int | None = None):
         super().__init__()
         self.eps = eps
+        self.ignore_index = ignore_index
 
-    def forward(self, logits: torch.Tensor, target: torch.Tensor):
+    def forward(self, logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         """
         Args:
             logits: [B, C, H, W]
             target: [B, H, W] integer class indices
         """
-        
         # Convert logits to probability
         probs = torch.softmax(logits, dim=1)
         
+        if self.ignore_index is not None:
+            valid = (target != self.ignore_index)
+            safe_t = target.clone()
+            safe_t[~valid] = 0
+        else:
+            valid = None
+            safe_t = target
+        
         # Convert target to one hot align with channel dimension
-        target_oh = torch.nn.functional.one_hot(
-            target, num_classes=probs.shape[1]
-        ).permute(0, 3, 1, 2).float()
+        target_oh = torch.nn.functional.one_hot(safe_t, num_classes=probs.shape[1])\
+                     .permute(0,3,1,2).float()
+        if valid is not None:
+            mask = valid.unsqueeze(1).float()
+            probs     = probs * mask
+            target_oh = target_oh * mask
 
-        dims = (0, 2, 3)
+        dims = (0,2,3)
         inter = (probs * target_oh).sum(dims)
         denom = probs.sum(dims) + target_oh.sum(dims)
-        dice_per_class = (2.0 * inter + self.eps) / (denom + self.eps)
+        dice = (2*inter + self.eps) / (denom + self.eps)
         
         # 1 - macro Dice as loss
-        return 1.0 - dice_per_class.mean()
+        return 1.0 - dice.mean()
 
 
 class CombinedLoss(nn.Module):
@@ -140,20 +150,18 @@ class CombinedLoss(nn.Module):
         - CE is strong for per-pixel multi-class classification
         - Dice focuses on region overlap and helps with class imbalance
     """
-    def __init__(self, ce_weight: float = 0.5, dice_weight: float = 0.5, ignore_index: int = -100):
+    def __init__(self, ce_weight=0.5, dice_weight=0.5, ignore_index: int | None = None):
         super().__init__()
-        self.ce = nn.CrossEntropyLoss(ignore_index=ignore_index)
-        self.dice = DiceLoss()
-        self.wce = float(ce_weight)
-        self.wdi = float(dice_weight)
+        self.ce   = nn.CrossEntropyLoss(ignore_index=ignore_index)
+        self.dice = DiceLoss(ignore_index=ignore_index)
+        self.wce  = float(ce_weight)
+        self.wdi  = float(dice_weight)
 
-    def forward(self, logits: torch.Tensor, target: torch.Tensor):
-        # Weighted sum of CE and Dice
+    def forward(self, logits, target):
         return self.wce * self.ce(logits, target) + self.wdi * self.dice(logits, target)
 
-
 @torch.no_grad()
-def compute_per_class_dice(logits: torch.Tensor, target: torch.Tensor, num_classes: int):
+def compute_per_class_dice(logits: torch.Tensor, target: torch.Tensor, num_classes: int, ignore_index: int | None = None):
     """    
     Compute per-class Dice from hard predictions (argmax of softmax).
     If a class is absent in both prediction and target, return Dice=1.0 for that class.
@@ -164,6 +172,13 @@ def compute_per_class_dice(logits: torch.Tensor, target: torch.Tensor, num_class
     
     # Hard prediction via argmax over class dimension
     pred = torch.softmax(logits, dim=1).argmax(1)
+    if ignore_index is not None:
+        valid = (target != ignore_index)
+        target = target.clone()
+        target[~valid] = 0
+        pred = pred.clone()
+        pred[~valid] = 0
+
     dices: List[float] = []
 
     for c in range(num_classes):
@@ -185,44 +200,42 @@ def train_one_epoch(
     optimizer: torch.optim.Optimizer,
     criterion: nn.Module,
     device: torch.device,
-    scaler: Optional[torch.cuda.amp.GradScaler] = None,
+    scaler: Optional[torch.cuda.amp.GradScaler],
+    use_amp: bool,
 ):
+    import contextlib
+    
     """
     Train for one epoch and return:
         (average training loss for that epoch, number of samples actually seen)
     """
     model.train()
-    total_loss = 0.0
-    seen = 0
-
+    running = 0.0
     for imgs, masks in loader:
-        imgs = imgs.to(device, non_blocking=True)
+        imgs  = imgs.to(device, non_blocking=True)
         masks = masks.to(device, non_blocking=True)
-
         optimizer.zero_grad(set_to_none=True)
 
-        if scaler is not None:
-            # Mixed precision path (CUDA only) - new autocast API
-            with autocast('cuda', enabled=True):
+        if use_amp:
+            amp_ctx = torch.amp.autocast("cuda", enabled=use_amp) if use_amp else contextlib.nullcontext()
+            with amp_ctx:
                 logits = model(imgs)
-                loss = criterion(logits, masks)
+                loss   = criterion(logits, masks)
             scaler.scale(loss).backward()
             scaler.step(optimizer)
             scaler.update()
         else:
             logits = model(imgs)
-            loss = criterion(logits, masks)
+            loss   = criterion(logits, masks)
             loss.backward()
             optimizer.step()
 
-        total_loss += float(loss.item())
-        seen += imgs.size(0)
-
-    return total_loss / max(len(loader), 1), seen
+        running += loss.item() * imgs.size(0)
+    return running / len(loader.dataset)
 
 
 @torch.no_grad()
-def evaluate(model: nn.Module, loader: Optional[DataLoader], device: torch.device, num_classes: int):
+def evaluate(model: nn.Module, loader: Optional[DataLoader], device: torch.device, num_classes: int, ignore_index: int | None = None):
     """
     Evaluate model and return dice statistics. 
     If loader is None or empty, return zeros.
@@ -244,7 +257,10 @@ def evaluate(model: nn.Module, loader: Optional[DataLoader], device: torch.devic
         imgs = imgs.to(device, non_blocking=True)
         masks = masks.to(device, non_blocking=True)
         logits = model(imgs)
-        dice_batches.append(compute_per_class_dice(logits, masks, num_classes))
+        # dice_batches.append(compute_per_class_dice(logits, masks, num_classes))
+        dice_batches.append(
+            compute_per_class_dice(logits, masks, num_classes, ignore_index=ignore_index)
+        )
         seen += imgs.size(0)
     
     dices = np.stack(dice_batches, axis=0).mean(axis=0)
@@ -389,16 +405,23 @@ def main():
         lr=float(tcfg["lr"]),
         weight_decay=float(tcfg.get("weight_decay", 0.0)),
     )
+    
+    # ig = cfg.get("train", {}).get("ignore_index", None)
+    ig = (
+        cfg.get("data", {}).get("ignore_index", None)
+        if "data" in cfg else None
+    )
+    if ig is None:
+        ig = cfg.get("train", {}).get("ignore_index", None)
     criterion = CombinedLoss(
         ce_weight=float(tcfg.get("ce_weight", 0.5)),
         dice_weight=float(tcfg.get("dice_weight", 0.5)),
-        ignore_index=int(tcfg.get("ignore_index", -100)),
+        ignore_index=ig
     )
 
     # AMP scaler if exist
-    use_amp = bool(tcfg.get("amp", True)) and device.type == "cuda"
-    device_type = 'cuda' if device.type == 'cuda' else 'cpu'   # or just 'cuda' since use_amp implies cuda
-    scaler = GradScaler(device_type, enabled=use_amp)
+    use_amp = bool(tcfg.get("amp", True)) and (device.type == "cuda")
+    scaler = torch.amp.GradScaler('cuda', enabled=use_amp) if use_amp else None
     
     # Save checkpoints
     save_dir = Path(tcfg.get("save_dir", "runs"))
@@ -436,13 +459,13 @@ def main():
     for ep in range(1, epochs + 1):
         t0 = time.time()
 
-        train_loss, seen_train = train_one_epoch(model, train_loader, optimizer, criterion, device, scaler)
-
-        # Use validation set if available; otherwise fall back to train set for metric visibility
+        train_loss = train_one_epoch(model, train_loader, optimizer, criterion, device, scaler, use_amp)
+        seen_train = len(train_loader.dataset)
+        
+        # Use validation set if available; therwise fall back to train set for metric visibility
         eval_loader = val_loader if val_loader is not None else train_loader
         eval_scope = "val" if val_loader is not None else "train"
-        val_res = evaluate(model, eval_loader, device, mcfg["num_classes"])
-
+        val_res = evaluate(model, eval_loader, device, mcfg["num_classes"], ignore_index=ig)
         # checkpoint
         history["train_loss"].append(train_loss)
         history["val_mean_dice"].append(val_res["mean"])
@@ -482,7 +505,25 @@ def main():
         # History
         with open(save_dir / "history.json", "w", encoding="utf-8") as f:
             json.dump(history, f, ensure_ascii=False, indent=2)
-
+    
+    try:
+        import matplotlib.pyplot as plt
+        fig = plt.figure(figsize=(7,4))
+        ax1 = fig.add_subplot(111)
+        ax1.plot(history["train_loss"], label="train_loss")
+        ax1.set_xlabel("epoch"); ax1.set_ylabel("loss")
+        ax2 = ax1.twinx()
+        ax2.plot(history["val_mean_dice"], label="val_mean_dice")
+        ax2.plot(history["val_min_dice"],  label="val_min_dice", linestyle="--")
+        ax1.legend(loc="upper left"); ax2.legend(loc="upper right")
+        fig.tight_layout()
+        (save_dir / "curves.png").parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(save_dir / "curves.png", dpi=150)
+        plt.close(fig)
+        print(f"[viz] curves saved to {str((save_dir / 'curves.png').resolve())}")
+    except Exception as e:
+        print(f"[viz] plotting skipped due to: {e}")
+        
     # Final testing using the best checkpoint if it exists
     if (save_dir / "best.ckpt").exists():
         data = torch.load(save_dir / "best.ckpt", map_location="cpu")

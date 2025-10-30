@@ -7,6 +7,7 @@ data:
   normalize: none
   root: "."
   label_values: null
+  ignore_index: 255
   auto_remap_labels: true
   train_images: "OASIS/keras_png_slices_train"
   train_masks:  "OASIS/keras_png_slices_seg_train"
@@ -39,4 +40,5 @@ train:
   ce_weight: 0.5
   dice_weight: 0.5
   amp: true
+  ignore_index: 255
   save_dir: runs
