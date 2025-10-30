@@ -9,6 +9,14 @@ date: 2025-10-31
 
 This project implements a 3D improved UNet architecture for multi-class segmentation of pelvic MR images from the HipMRI Study. The model segments 6 anatomical structures (background, bladder, body, bone, rectum, and prostate), with prostate as the primary target. The goal is to achieve a minimum Dice similarity score of 0.7 for all labels on the test set. The implementation includes proper data preprocessing, normalisation, and orientation correction to handle MR images from different protocols and scanners.
 
+## how it works
+
+The Improved 3D UNet extends the standard UNet architecture with two key improvements: residual connections and deep supervision. The network follows an encoder-decoder structure where the encoder progressively downsamples the input volume through four levels, extracting hierarchical features at multiple scales. At each encoder level, two residual blocks - each containing two 3D convolutional layers with batch normalisation and ReLU activation - enable better gradient flow during backpropagation. This addresses the vanishing gradient problem common in deep networks (He et al., 2015).
+
+The decoder upsamples these features back to the original image size. Skip connections directly combine information from the encoder with decoder features at each level, preserving detailed spatial information that would otherwise be lost. This is especially important for medical image segmentation where precise boundary localisation is crucial to obtain accurate segmentations.
+
+Deep supervision creates additional segmentation outputs at four intermediate decoder stages during training. Each intermediate output contributes 25% weight to the loss function, while the final output contributes 100% weight. This approach helps the network learn better at all levels, particularly for identifying boundaries and small structures like the prostate. This is especially useful when some anatomical structures are much larger than others (leading to class imbalance), or when structures vary in shape across different patients. During training, all outputs are used to calculate the loss, while during inference only the final output is used, keeping prediction efficient.
+
 ## dataset and preprocessing
 
 ### data format
@@ -38,7 +46,6 @@ _Dataset: Dowling, J., & Greer, P. (2021). Labelled weekly MR images of the male
 
 - random rotations to apply during training
 - random scaling to ensure volume scaling robustness
-- random elastic deformations to mimic realistic anatomical variations
 - gamma correction to augment intensity values
 - mirroring with left-right flipping to increase data diversity
 
@@ -142,6 +149,8 @@ The training script uses the following hyperparameters (configurable in `train.p
 - Optimiser: Adam with ReduceLROnPlateau scheduler
 - Scheduler: reduces learning rate by 0.5 when validation scores plateaus
 
+- Reproducibility: Random seed (420) is set for PyTorch, NumPy, and CUDA operations
+
 ### how to do a quick test run
 
 For a quick test run to verify the pipeline works:
@@ -208,6 +217,8 @@ The baseline model was evaluated on 3 sample test volumes, showing consistent pe
 
 ## requirements
 
+The project requires the following python packages. See `requirements.txt` for exact versions to ensure reproducibility:
+
 - torch (for deep learning)
 - torchvision (for image processing)
 - matplotlib (for plotting)
@@ -218,6 +229,8 @@ The baseline model was evaluated on 3 sample test volumes, showing consistent pe
 - numpy (numerical operations)
 - pathlib (file path handling)
 - scipy (for evaluation metrics and training data image augmentation)
+
+All dependencies with specific versions are listed in `requirements.txt`. For reproducibility, it is recommended to use Python 3.12+ and install the exact versions specified in `requirements.txt`.
 
 ## installation
 
@@ -265,11 +278,13 @@ pip install -r requirements.txt
 
 ## references
 
-Dai, W., Woo, B., Liu, S., Marques, M., Engstrom, C. B., Greer, P. B., Crozier, S., Dowling, J. A., & Chandra, S. S. (2021). CAN3D: Fast 3D medical image segmentation via compact context aggregation. _arXiv preprint arXiv:2109.05443v2_.
+Dai, W., Woo, B., Liu, S., Marques, M., Engstrom, C. B., Greer, P. B., Crozier, S., Dowling, J. A., & Chandra, S. S. (2021). CAN3D: Fast 3D medical image segmentation via compact context aggregation. _arXiv preprint_, arXiv:2109.05443v2.
 
-Isensee, F., Kickingereder, P., Wick, W., Bendszus, M., & Maier-Hein, K. H. (2018). Brain tumor segmentation and radiomics survival prediction: Contribution to the BRATS 2017 challenge. _arXiv preprint arXiv:1802.10508_. (Uses Dice, MSD, and Hausdorff Distance metrics for medical image segmentation evals)
+Isensee, F., Kickingereder, P., Wick, W., Bendszus, M., & Maier-Hein, K. H. (2018). Brain tumor segmentation and radiomics survival prediction: Contribution to the BRATS 2017 challenge. _arXiv preprint_, arXiv:1802.10508. (Uses Dice, MSD, and Hausdorff Distance metrics for medical image segmentation evals)
 
-Ronneberger, O., Fischer, P., & Brox, T. (2015). U-Net: Convolutional networks for biomedical image segmentation. _arXiv preprint arXiv:1505.04597v1_.
+Ronneberger, O., Fischer, P., & Brox, T. (2015). U-Net: Convolutional networks for biomedical image segmentation. _arXiv preprint_, arXiv:1505.04597v1.
+
+He, K., Zhang, X., Ren, S., & Sun, J. (2015). Deep residual learning for image recognition. _arXiv preprint_, arXiv:1512.03385.
 
 SimpleITK. (n.d.). _SimpleITK documentation_. Retrieved from https://simpleitk.readthedocs.io/en/master/
 
