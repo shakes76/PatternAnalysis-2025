@@ -1,0 +1,11 @@
+# Project ignores
+__pycache__/
+*.pt
+*.pth
+.DS_Store
+*.log
+course_examples/
+.cursorrules
+outside/
+.gitignore
+.gitattributes
