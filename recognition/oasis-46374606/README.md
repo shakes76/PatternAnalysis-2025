@@ -4,6 +4,7 @@ The first stage I am aiming to solve the 2D OASIS brain data set with **improved
 
 **Aims:** The goal for 2D OASIS problem should have all labels with a minimum Dice similarity coefficient of 0.9 on the test set.
 
+```
 oasis-46374606/
 ├── README.md
 ├── 
@@ -18,6 +19,7 @@ oasis-46374606/
 │   ├── train.py
 │   ├── predict.py
 │   ├── dataset.py
+```
 
 ## Design Overview
 The first idea is to build up a normal UNet with all functions processed successfuly as a baseline. And then make improvements on its original strucutre.
