@@ -1,0 +1,9 @@
+.env
+data
+data/*
+.venv
+.venv/*
+uv.lock
+outputs
+outputs/*
+__pycache__
