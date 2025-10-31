@@ -1,0 +1,9 @@
+{
+    "data_dir": "data",
+    "train_split": 0.3,
+    "class_split": 0.3,
+    "batch_size": 32,
+    "epochs": 35,
+    "learning_rate": 0.00005,
+    "model_save_path": "trained_model.weights.h5"
+}
