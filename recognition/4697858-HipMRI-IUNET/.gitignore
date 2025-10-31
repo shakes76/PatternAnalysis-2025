@@ -1,0 +1,8 @@
+.idea/
+*.nii
+*.npy
+*.pth
+data/
+checkpoints/
+output/
+__pycache__/

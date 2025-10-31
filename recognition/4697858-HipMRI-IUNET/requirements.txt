@@ -1,0 +1,8 @@
+tqdm==4.65.0
+numpy==1.24.3
+torch==2.8.0
+torchvision==0.23.0
+matplotlib==3.10.6
+scipy==1.10.1
+nibabel==5.3.2
+scikit-learn==1.7.2
