@@ -38,6 +38,12 @@ def parse_args():
         default=0.1,
         help="Starting learning-rate factor applied during warmup (e.g. 0.1 -> lr/10).",
     )
+    parser.add_argument(
+        "--freeze-warmup-stages",
+        type=int,
+        default=1,
+        help="Number of ConvNeXt stages to freeze during warmup (stem is always frozen when >0).",
+    )
     parser.add_argument("--num-workers", type=int, default=8)
     parser.add_argument("--amp", action="store_true", default=False)
     parser.add_argument("--device", type=str, default="cuda")
@@ -76,6 +82,31 @@ def parse_label_map(spec: str):
         key, value = pair.split(":")
         mapping[key.strip()] = int(value)
     return mapping
+
+
+def freeze_backbone_for_warmup(model, num_stages: int):
+    """Freeze the ConvNeXt stem and first ``num_stages`` blocks for warmup epochs."""
+    if num_stages <= 0:
+        return []
+    modules_to_freeze = []
+    stem = getattr(model, "stem", None)
+    if stem is not None:
+        modules_to_freeze.append(stem)
+    stages = getattr(model, "stages", None)
+    if stages is not None:
+        limit = min(num_stages, len(stages))
+        modules_to_freeze.extend(stages[:limit])
+    for module in modules_to_freeze:
+        for param in module.parameters():
+            param.requires_grad = False
+    return modules_to_freeze
+
+
+def unfreeze_modules(modules):
+    """Reverse a warmup freeze by setting gradients back to trainable."""
+    for module in modules:
+        for param in module.parameters():
+            param.requires_grad = True
 
 
 def adjust_learning_rate(optimizer, base_lr, epoch, warmup_epochs, total_epochs, warmup_lr):
@@ -139,8 +170,14 @@ def train(args):
     checkpoints_dir.mkdir(parents=True, exist_ok=True)
     history = []
     best_val_subject_acc = 0.0
+    frozen_modules = []
+    if args.warmup_epochs > 0 and args.freeze_warmup_stages > 0:
+        frozen_modules = freeze_backbone_for_warmup(model, args.freeze_warmup_stages)
 
     for epoch in range(args.epochs):
+        if frozen_modules and epoch == args.warmup_epochs:
+            unfreeze_modules(frozen_modules)
+            frozen_modules = []
         current_lr = adjust_learning_rate(
             optimizer=optimizer,
             base_lr=args.lr,
