@@ -1,0 +1,16 @@
+torch
+transformers
+datasets
+evaluate
+tensorboard
+rouge-score
+accelerate
+peft
+bitsandbytes
+huggingface_hub
+tokenizers
+safetensors
+sentencepiece
+tqdm
+numpy
+matplotlib
