@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# Virtual environments
+venv/
+env/
+
+# Outputs
+logs/
+*.pth
+*.pkl
+
+# Data
+data/
+*.nii
+*.nii.gz
+
+# IDE
+.vscode/
+.idea/
+*.swp
