@@ -43,6 +43,7 @@ def collect_subjects(root: Path, label_map: Dict[str, int], extension: str) -> L
             raise FileNotFoundError(f"Expected directory {label_dir} for label '{label}'.")
         subjects = _discover_subjects(label_dir)
         if not subjects:
+            # Handle flat dumps where slices live directly under the label folder.
             standalone = sorted(label_dir.glob(f"*{extension}"))
             for img_path in standalone:
                 subject_id = img_path.stem
@@ -55,6 +56,7 @@ def collect_subjects(root: Path, label_map: Dict[str, int], extension: str) -> L
             )
             if not slice_files:
                 continue
+            # Record every slice path relative to the root so downstream code can load it easily.
             slices = [str(path.relative_to(root)) for path in slice_files]
             subject_id = subject_dir.relative_to(label_dir).as_posix()
             entries.append({"id": subject_id, "label": label, "slices": slices})
@@ -78,6 +80,7 @@ def stratified_split(entries, val_ratio, test_ratio, seed):
         random.seed(seed)
         combined = list(zip(entries, labels))
         random.shuffle(combined)
+        # Manual stratified split for environments without scikit-learn.
         entries, labels = zip(*combined)
         entries = list(entries)
         labels = list(labels)

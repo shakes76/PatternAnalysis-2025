@@ -55,6 +55,7 @@ def prepare_model(args, device, label_map):
     checkpoint = load_checkpoint(args.checkpoint, device)
     model = build_model(model_name=args.model_name, num_classes=len(label_map))
     model.load_state_dict(checkpoint["model_state"])
+    # Keep everything on the chosen device to save needless transfers mid-loop.
     model.to(device)
     model.eval()
     return model
@@ -69,6 +70,7 @@ def gather_subjects(root: Path, label_map: Dict[str, int], assume_label: Optiona
 
     direct_images = sorted(root.glob("*.jpeg"))
     if direct_images:
+        # If slices sit directly under the folder, treat the folder name as subject id.
         label = assume_label or root.name
         if label not in label_map:
             label = assume_label or next(iter(label_map))
@@ -88,6 +90,7 @@ def gather_subjects(root: Path, label_map: Dict[str, int], assume_label: Optiona
                 "Provide --assume-label or ensure directory name matches label-map."
             )
         for img in images:
+            # Slice files often encode the subject id in the prefix before an underscore.
             subject_id = img.stem.split("_")[0]
             entry = subjects[subject_id]
             entry["label"] = label
@@ -116,6 +119,7 @@ def run_inference(args):
             if img.shape[0] == 1:
                 # Expand grayscale slices to match the model's expected input format.
                 img = img.repeat(3, 1, 1)
+            # Apply the same eval transform used during validation.
             tensors.append(transform(img).unsqueeze(0))
 
         if not tensors:
@@ -138,6 +142,7 @@ def run_inference(args):
             json.dump(outputs, handle, indent=2)
 
     for subject, data in outputs.items():
+        # Mirror the CLI format from training logs so it’s quick to scan.
         print(
             f"{subject}: label={data['label']} "
             f"prediction={data['prediction']} "

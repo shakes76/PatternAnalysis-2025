@@ -1,6 +1,6 @@
 <div align="center">
 
-![Validation subject accuracy](./subject_accuracy_curve.png)
+<img src="./subject_accuracy_curve.png" alt="Validation subject accuracy" width="420">
 
 </div>
 

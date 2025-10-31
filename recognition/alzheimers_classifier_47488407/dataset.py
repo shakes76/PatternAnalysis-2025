@@ -57,6 +57,7 @@ class SubjectBalancedSampler(Sampler[int]):
         self.subject_probabilities = weights / weights.sum()
 
     def __iter__(self):
+        # Pick subjects first so each person is sampled fairly.
         generator = torch.Generator()
         generator.manual_seed(torch.initial_seed())
         subject_choices = torch.multinomial(
@@ -192,7 +193,7 @@ class AdniSlicesDataset(Dataset):
             if start >= end:
                 start, end = 0, total
             for idx in range(start, end):
-                # Each SliceEntry keeps a handle to its SubjectEntry for later aggregation
+                # Keep a link back to the source subject so later aggregation stays easy.
                 slices.append(SliceEntry(subject=subject, slice_path=subject.slice_paths[idx]))
         if not slices:
             raise RuntimeError(f"No slices generated for split '{self.split}'.")
@@ -317,6 +318,7 @@ def build_dataloaders(
                         subject.subject_id: class_weights[subject.label]
                         for subject in dataset.subjects
                     }
+                # The sampler handles class balance without over-feeding any single subject.
                 sampler = SubjectBalancedSampler(
                     dataset,
                     num_samples=len(dataset.slice_entries),
@@ -327,6 +329,7 @@ def build_dataloaders(
                 class_counts = np.bincount(labels)
                 class_weights = 1.0 / (class_counts + 1e-6)
                 sample_weights = [class_weights[label] for label in labels]
+                # Fall back to slice-level balancing when subject balancing is off.
                 sampler = WeightedRandomSampler(
                     weights=sample_weights,
                     num_samples=len(sample_weights),

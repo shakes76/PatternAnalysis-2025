@@ -23,9 +23,11 @@ from .modules import build_model
 def parse_args():
     """Parse command line arguments for the training script."""
     parser = argparse.ArgumentParser(description="Train ConvNeXt-based ADNI classifier.")
+    # File and directory options.
     parser.add_argument("--data-root", type=str, required=True)
     parser.add_argument("--splits", type=str, required=True)
     parser.add_argument("--output-dir", type=str, default="outputs")
+    # Model and optimisation basics.
     parser.add_argument("--model-name", type=str, default="convnext_small")
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--epochs", type=int, default=30)
@@ -60,6 +62,7 @@ def parse_args():
 
 def set_seed(seed):
     """Seed Python, NumPy and Torch RNGs for reproducible runs."""
+    # Keep every random source aligned so runs can be compared apples-with-apples.
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -91,6 +94,7 @@ def freeze_backbone_for_warmup(model, num_stages: int):
     modules_to_freeze = []
     stem = getattr(model, "stem", None)
     if stem is not None:
+        # Lock the early patch stem so pretrained filters stay put during warmup.
         modules_to_freeze.append(stem)
     stages = getattr(model, "stages", None)
     if stages is not None:
@@ -115,6 +119,7 @@ def adjust_learning_rate(optimizer, base_lr, epoch, warmup_epochs, total_epochs,
         if warmup_epochs == 1:
             lr = base_lr
         else:
+            # Ramp the learning rate so the fine-tuned head can settle in gently.
             alpha = epoch / max(1, warmup_epochs - 1)
             lr = warmup_lr + (base_lr - warmup_lr) * alpha
     else:
@@ -172,10 +177,12 @@ def train(args):
     best_val_subject_acc = 0.0
     frozen_modules = []
     if args.warmup_epochs > 0 and args.freeze_warmup_stages > 0:
+        # Keep the early backbone frozen until the warmup passes.
         frozen_modules = freeze_backbone_for_warmup(model, args.freeze_warmup_stages)
 
     for epoch in range(args.epochs):
         if frozen_modules and epoch == args.warmup_epochs:
+            # Once warmup is done, let the whole network update again.
             unfreeze_modules(frozen_modules)
             frozen_modules = []
         current_lr = adjust_learning_rate(
@@ -186,6 +193,7 @@ def train(args):
             total_epochs=args.epochs,
             warmup_lr=args.lr * args.warmup_lr_mult,
         )
+        # Main learner pass.
         train_loss, train_acc = run_train_epoch(
             model=model,
             dataloader=dataloaders["train"],
@@ -204,6 +212,7 @@ def train(args):
             epoch=epoch,
         )
         val_subject_acc = val_subject["subject_accuracy"]
+        # Log everything so TensorBoard and CSVs stay in step.
         writer.add_scalar("loss/train", train_loss, epoch)
         writer.add_scalar("loss/val", val_loss, epoch)
         writer.add_scalar("acc/train", train_acc, epoch)
@@ -232,6 +241,7 @@ def train(args):
 
         if val_subject_acc > best_val_subject_acc:
             best_val_subject_acc = val_subject_acc
+            # Hang onto the best checkpoint for later evaluation.
             torch.save(
                 build_checkpoint_state(
                     model,
@@ -243,6 +253,7 @@ def train(args):
                 checkpoints_dir / "best.pt",
             )
 
+        # Always keep the latest checkpoint so training can be resumed.
         torch.save(
             build_checkpoint_state(
                 model,
@@ -271,6 +282,7 @@ def train(args):
 
     writer.close()
 
+    # Final check on the test set using the last-epoch weights.
     test_loss, test_acc, test_subject = run_eval_epoch(
         model=model,
         dataloader=dataloaders["test"],
@@ -321,6 +333,7 @@ def run_train_epoch(
             loss = criterion(outputs, targets)
 
         if use_amp:
+            # Scale the loss so mixed precision plays nicely on GPU.
             scaler.scale(loss).backward()
             scaler.step(optimizer)
             scaler.update()
@@ -368,6 +381,7 @@ def run_eval_epoch(
             probs = torch.softmax(outputs, dim=1)
             prob_chunks.append(probs.cpu().numpy())
             if num_classes is None:
+                # Store the class count once so we can build empty arrays if needed.
                 num_classes = outputs.size(1)
 
     avg_loss = total_loss / max(1, total_samples)
