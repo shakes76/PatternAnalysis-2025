@@ -1,0 +1,4631 @@
+I asked ChatGPT how I would use the completed dataset.py to read the dataset.
+It responded with a full example UNet implementation.
+
+Prompt: 
+Given this file reader file, how would I go about using this to create a  UNet for image classification?
+
+
+import numpy as np
+import nibabel as nib
+from tqdm import tqdm
+
+def to_channels(arr: np.ndarray, dtype = np.uint8) -> np.ndarray:
+    channels = np.unique(arr)
+    res = np.zeros (arr.shape + ( len ( channels ),), dtype = dtype )
+    for c in channels:
+        c = int (c)
+        res[..., c:c+1][arr == c] = 1
+
+    return res
+
+#This needs to be run while the cmd line is cd'd into UNetMatthewMoore
+img = nib.load(".\\Data\\HipMRI_Study_open\\keras_slices_data\\keras_slices_seg_test\\seg_040_week_0_slice_0.nii.gz")
+help(img.get_fdata)
+
+'''
+Load medical image data from names, cases list provided into a list for each.
+
+This function pre-allocates 4D arrays for conv2d to avoid excessive memory usage.
+
+normImage: bool (normalise the image 0.0-1.0)
+early_stop: Stop loading prematurely, leaves arrays mostly empty for quick loading and testing scripts.
+'''
+def load_data_2D(imageNames, normImage=False, categorical=False, dtype=np.float32,
+                  getAffines=False, early_stop=False):
+    affines = []
+
+    # get fixed size
+    num = len(imageNames)
+    img = nib.load(imageNames[0])
+    first_case = img.get_fdata(caching='unchanged')
+    if len(first_case.shape) == 3:
+        first_case = first_case [:, :, 0] # sometimes extra dims, remove
+    if categorical:
+        first_case = to_channels(first_case, dtype=dtype)
+        rows, cols, channels = first_case.shape
+        images = np.zeros((num, rows, cols, channels), dtype=dtype )
+    else:
+        rows, cols = first_case.shape
+        images = np.zeros((num, rows, cols), dtype=dtype)
+
+    for i, inName in enumerate(tqdm(imageNames)):
+        niftiImage = nib.load(inName)
+        inImage = niftiImage.get_fdata(caching='unchanged') # read disk only
+        affine = niftiImage.affine
+        if len(inImage.shape) == 3:
+            inImage = inImage[:, :, 0] # sometimes extra dims in HipMRI_study data
+
+        inImage = inImage.astype(dtype)
+        if normImage:
+            #~ inImage = inImage / np.linalg.norm ( inImage )
+            #~ inImage = 255. * inImage / inImage . max ()
+            inImage = (inImage - inImage.mean()) / inImage.std()
+        if categorical:
+            inImage = to_channels(inImage, dtype=dtype)
+            images[i, :, :, :] = inImage
+        else :
+            images[i, :, :] = inImage
+
+        affines.append(affine)
+        if i > 20 and early_stop:
+            break
+
+    if getAffines:
+        return images, affines
+    else:
+        return images
+
+
+
+
+here is my training data file structure
+Data
+    keras_slices_data
+        keras_slices_seg_test
+            various .nii.gz files
+        keras_slices_seg_train
+            various .nii.gz files
+        keras_slices_seg_validate
+            various .nii.gz files
+        keras_slices_test
+            various .nii.gz files
+        keras_slices_train
+            various .nii.gz files
+        keras_slices_validate
+            various .nii.gz files
+    semantic_labels_only
+        various .nii.gz files
+    semantic_mrs
+        various .nii.gz files
+-------------------------------------------------------------------------------
+Response:
+Great — you’ve already got the hard part: a data loader that can convert your `.nii.gz` (NIfTI) medical images into usable NumPy arrays. From here, we can use that loader to feed a **U-Net** model for **image segmentation** (note: not “classification” — classification outputs one label per image, while U-Net predicts a label per pixel/voxel).
+
+Let’s walk through how to integrate your loader into a full **U-Net segmentation training pipeline** in Keras/TensorFlow.
+
+---
+
+## 🧠 Step 1. Clarify the task
+
+Your file structure suggests you have **pairs of inputs and segmentation masks**:
+
+* `keras_slices_train` → MRI input images
+* `keras_slices_seg_train` → segmentation masks (labels)
+
+Each mask is a `.nii.gz` with the same shape as its corresponding input image.
+
+So your task = **train a U-Net to segment medical images**.
+
+---
+
+## 🧩 Step 2. Use your loader to prepare NumPy arrays
+
+We’ll use your `load_data_2D()` for both **inputs** and **labels**.
+
+```python
+import os
+from glob import glob
+
+# Get file lists
+train_img_files = sorted(glob("Data/keras_slices_data/keras_slices_train/*.nii.gz"))
+train_mask_files = sorted(glob("Data/keras_slices_data/keras_slices_seg_train/*.nii.gz"))
+
+val_img_files = sorted(glob("Data/keras_slices_data/keras_slices_validate/*.nii.gz"))
+val_mask_files = sorted(glob("Data/keras_slices_data/keras_slices_seg_validate/*.nii.gz"))
+
+# Load into memory (can use early_stop=True while testing)
+X_train = load_data_2D(train_img_files, normImage=True)
+y_train = load_data_2D(train_mask_files, categorical=True, dtype=np.uint8)
+
+X_val = load_data_2D(val_img_files, normImage=True)
+y_val = load_data_2D(val_mask_files, categorical=True, dtype=np.uint8)
+
+print(X_train.shape, y_train.shape)
+```
+
+> 🔹 If `y_train` has shape `(N, H, W, C)`, that’s perfect — `C` is the number of segmentation classes (channels created by `to_channels()`).
+
+---
+
+## 🧱 Step 3. Build a U-Net model in Keras
+
+Here’s a simple but solid 2D U-Net implementation compatible with your data:
+
+```python
+import tensorflow as tf
+from tensorflow.keras import layers, Model
+
+def unet_model(input_shape, num_classes):
+    inputs = layers.Input(shape=input_shape)
+
+    # Encoder
+    c1 = layers.Conv2D(32, (3, 3), activation='relu', padding='same')(inputs)
+    c1 = layers.Conv2D(32, (3, 3), activation='relu', padding='same')(c1)
+    p1 = layers.MaxPooling2D((2, 2))(c1)
+
+    c2 = layers.Conv2D(64, (3, 3), activation='relu', padding='same')(p1)
+    c2 = layers.Conv2D(64, (3, 3), activation='relu', padding='same')(c2)
+    p2 = layers.MaxPooling2D((2, 2))(c2)
+
+    c3 = layers.Conv2D(128, (3, 3), activation='relu', padding='same')(p2)
+    c3 = layers.Conv2D(128, (3, 3), activation='relu', padding='same')(c3)
+    p3 = layers.MaxPooling2D((2, 2))(c3)
+
+    # Bottleneck
+    b = layers.Conv2D(256, (3, 3), activation='relu', padding='same')(p3)
+    b = layers.Conv2D(256, (3, 3), activation='relu', padding='same')(b)
+
+    # Decoder
+    u3 = layers.UpSampling2D((2, 2))(b)
+    u3 = layers.concatenate([u3, c3])
+    c4 = layers.Conv2D(128, (3, 3), activation='relu', padding='same')(u3)
+    c4 = layers.Conv2D(128, (3, 3), activation='relu', padding='same')(c4)
+
+    u2 = layers.UpSampling2D((2, 2))(c4)
+    u2 = layers.concatenate([u2, c2])
+    c5 = layers.Conv2D(64, (3, 3), activation='relu', padding='same')(u2)
+    c5 = layers.Conv2D(64, (3, 3), activation='relu', padding='same')(c5)
+
+    u1 = layers.UpSampling2D((2, 2))(c5)
+    u1 = layers.concatenate([u1, c1])
+    c6 = layers.Conv2D(32, (3, 3), activation='relu', padding='same')(u1)
+    c6 = layers.Conv2D(32, (3, 3), activation='relu', padding='same')(c6)
+
+    # Output
+    outputs = layers.Conv2D(num_classes, (1, 1), activation='softmax')(c6)
+
+    model = Model(inputs, outputs)
+    return model
+```
+
+---
+
+## ⚙️ Step 4. Compile and train
+
+```python
+num_classes = y_train.shape[-1]  # number of segmentation labels
+input_shape = X_train.shape[1:]  # (H, W) or (H, W, 1)
+
+model = unet_model(input_shape, num_classes)
+
+model.compile(
+    optimizer='adam',
+    loss='categorical_crossentropy',
+    metrics=['accuracy']
+)
+
+model.summary()
+
+model.fit(
+    X_train[..., np.newaxis] if X_train.ndim == 3 else X_train,
+    y_train,
+    validation_data=(X_val[..., np.newaxis] if X_val.ndim == 3 else X_val, y_val),
+    epochs=50,
+    batch_size=8
+)
+```
+
+> 🔸 If your images are grayscale 2D slices (most likely), you might need to expand the channel dimension using `[..., np.newaxis]`.
+
+---
+
+## 🧪 Step 5. Visualize predictions
+
+```python
+import matplotlib.pyplot as plt
+
+idx = 0
+pred = model.predict(X_val[idx:idx+1])
+pred_mask = np.argmax(pred[0], axis=-1)
+
+plt.subplot(1,3,1); plt.title('Input'); plt.imshow(X_val[idx], cmap='gray')
+plt.subplot(1,3,2); plt.title('True Mask'); plt.imshow(np.argmax(y_val[idx], axis=-1))
+plt.subplot(1,3,3); plt.title('Predicted Mask'); plt.imshow(pred_mask)
+plt.show()
+```
+
+---
+
+## 🚀 Optional improvements
+
+* Use **Dice loss** instead of categorical crossentropy (better for imbalanced segmentation):
+
+  ```python
+  def dice_loss(y_true, y_pred, smooth=1e-6):
+      y_true_f = tf.reshape(y_true, [-1])
+      y_pred_f = tf.reshape(y_pred, [-1])
+      intersection = tf.reduce_sum(y_true_f * y_pred_f)
+      return 1 - (2. * intersection + smooth) / (tf.reduce_sum(y_true_f) + tf.reduce_sum(y_pred_f) + smooth)
+  ```
+* Add **data augmentation** (e.g., flips, rotations).
+* Use **3D U-Net** if you want to segment full volumetric `.nii` data instead of slices.
+
+---
+
+Would you like me to show you how to adapt this to **3D U-Net** (for full MRI volumes instead of 2D slices)?
+===============================================================================
+Next, I asked more about the file loading, since it was attempting to load all of the data at once
+Prompt:
+For your data loading code, how can you make sure that it isn't loading too much of the data at once? Since the dataset is quite large it cannot all be loaded at once.
+-------------------------------------------------------------------------------
+Response:
+Excellent — that’s **exactly the right question** to ask.
+Your intuition is spot on: NIfTI medical datasets can easily exceed memory limits if you load everything into RAM at once.
+
+Let’s fix that the *right way*, so you can train your U-Net efficiently **without loading all data into memory**.
+
+---
+
+## 🧩 Goal
+
+We’ll modify your setup so that:
+
+* only **a few slices** are loaded into memory at a time;
+* the model still trains efficiently using **mini-batches**;
+* we can still apply normalization and channel conversion as needed.
+
+We’ll achieve this by building a **Python generator** (or `tf.keras.utils.Sequence`), which loads and yields data **on-the-fly** from disk.
+
+---
+
+## ✅ Step 1: Create a generator class
+
+Here’s a `DataGenerator2D` that uses your `load_data_2D` logic but loads files lazily:
+
+```python
+import numpy as np
+import nibabel as nib
+import tensorflow as tf
+from tensorflow.keras.utils import Sequence
+from random import shuffle
+
+class DataGenerator2D(Sequence):
+    def __init__(self, image_files, mask_files, batch_size=8,
+                 normImage=True, categorical=True, dtype=np.float32, shuffle_data=True):
+        self.image_files = image_files
+        self.mask_files = mask_files
+        self.batch_size = batch_size
+        self.normImage = normImage
+        self.categorical = categorical
+        self.dtype = dtype
+        self.shuffle_data = shuffle_data
+        self.on_epoch_end()
+
+    def __len__(self):
+        return int(np.ceil(len(self.image_files) / self.batch_size))
+
+    def on_epoch_end(self):
+        self.indices = np.arange(len(self.image_files))
+        if self.shuffle_data:
+            np.random.shuffle(self.indices)
+
+    def __getitem__(self, idx):
+        batch_indices = self.indices[idx*self.batch_size:(idx+1)*self.batch_size]
+        X_batch, y_batch = self._load_batch(batch_indices)
+        return X_batch, y_batch
+
+    def _load_batch(self, batch_indices):
+        batch_imgs = []
+        batch_masks = []
+
+        for i in batch_indices:
+            # Load image
+            img = nib.load(self.image_files[i]).get_fdata(caching='unchanged')
+            if img.ndim == 3:
+                img = img[:, :, 0]  # remove extra dim if present
+            img = img.astype(self.dtype)
+            if self.normImage:
+                img = (img - img.mean()) / (img.std() + 1e-8)
+
+            # Load mask
+            mask = nib.load(self.mask_files[i]).get_fdata(caching='unchanged')
+            if mask.ndim == 3:
+                mask = mask[:, :, 0]
+            mask = mask.astype(np.uint8)
+
+            if self.categorical:
+                mask = self._to_channels(mask)
+
+            batch_imgs.append(img)
+            batch_masks.append(mask)
+
+        X = np.stack(batch_imgs, axis=0)
+        y = np.stack(batch_masks, axis=0)
+
+        # Add channel dim if grayscale
+        if X.ndim == 3:
+            X = X[..., np.newaxis]
+
+        return X, y
+
+    def _to_channels(self, arr):
+        """Convert mask to one-hot channel representation"""
+        channels = np.unique(arr)
+        res = np.zeros(arr.shape + (len(channels),), dtype=self.dtype)
+        for c in channels:
+            c = int(c)
+            res[..., c:c+1][arr == c] = 1
+        return res
+```
+
+---
+
+## ✅ Step 2: Use it for training
+
+```python
+from glob import glob
+
+train_img_files = sorted(glob("Data/keras_slices_data/keras_slices_train/*.nii.gz"))
+train_mask_files = sorted(glob("Data/keras_slices_data/keras_slices_seg_train/*.nii.gz"))
+val_img_files = sorted(glob("Data/keras_slices_data/keras_slices_validate/*.nii.gz"))
+val_mask_files = sorted(glob("Data/keras_slices_data/keras_slices_seg_validate/*.nii.gz"))
+
+train_gen = DataGenerator2D(train_img_files, train_mask_files, batch_size=4)
+val_gen = DataGenerator2D(val_img_files, val_mask_files, batch_size=4, shuffle_data=False)
+```
+
+---
+
+## ✅ Step 3: Train with the generator
+
+```python
+model.fit(
+    train_gen,
+    validation_data=val_gen,
+    epochs=50,
+    verbose=1
+)
+```
+
+This way, **Keras calls `__getitem__` on demand**, and you never have the full dataset in memory — only one batch of images and masks at a time.
+
+Even if your dataset has **tens of thousands of NIfTI slices**, this stays efficient and memory-safe.
+
+---
+
+## ⚙️ Notes
+
+* You can easily modify the generator to **load random 2D slices** from full 3D volumes, or to **augment data** (e.g., flips, rotations) before yielding.
+* You can keep using your `load_data_2D()` function for small tests (e.g., visualizing a few samples).
+* For true 3D segmentation (entire NIfTI volumes), you’d switch to `Conv3D` + `DataGenerator3D`.
+
+---
+
+## 🧠 TL;DR
+
+| Approach          | Memory usage                  | Best for                       |
+| ----------------- | ----------------------------- | ------------------------------ |
+| `load_data_2D()`  | Loads all data → high memory  | Small datasets or quick tests  |
+| `DataGenerator2D` | Loads on-the-fly → low memory | Large datasets / real training |
+
+---
+
+Would you like me to extend this generator to include **data augmentation** (e.g., random flips, rotations, or elastic deformations) next? It’s a common step for U-Net training on medical data.
+
+===================================================================================================
+
+I didn't like the file loader it made, so I wrote my own based on it.
+
+Prompt:
+I have this initialiser function. How can I take only a subset of the image and mask files if needed?
+
+def __init__(self, image_path, mask_path, subset_size=None):
+        '''TODO'''
+        # Gets the specific dataset.
+
+        self.images = sorted(glob(image_path))
+        self.masks = sorted(glob(mask_path))
+
+        if (len(self.images) != len(self.masks)):
+            print(f"Warning. The number of images ({len(self.images)}) does not equal the number of masks ({len(self.masks)})")
+
+        # Use subset if specified
+        if subset_size is not None and subset_size < len(self.dataset):
+            # If we're using a subset, we reduce the number of images.
+            self.images = TAKE A SUBSET OF THE IMAGES
+            self.masks = TAKE A SUBSET OF THE MASKS
+            
+            self.subset_size = subset_size
+            print(f"Using subset of {self.subset_size} samples (out of {len(self.images)} total)")
+        else:
+            self.subset_size = len(self.images)
+            print(f"Using all {len(self.images)} samples")
+---------------------------------------------------------------------------------------------------
+Response:
+Perfect — you’re 90% of the way there! 👏
+All you need to do is **slice the list of file paths** to take only the desired number of samples.
+
+Here’s the corrected and complete version of your initializer, with the subset logic fixed and a couple of minor safety improvements:
+
+---
+
+```python
+from glob import glob
+
+class DataGenerator2D:
+    def __init__(self, image_path, mask_path, subset_size=None):
+        """
+        Initialize the dataset from image and mask path patterns.
+        
+        Args:
+            image_path (str): Glob path to image files, e.g. 'Data/.../train/*.nii.gz'
+            mask_path (str): Glob path to mask files, e.g. 'Data/.../seg_train/*.nii.gz'
+            subset_size (int or None): If set, limits how many samples are loaded.
+        """
+        # Get sorted file lists
+        self.images = sorted(glob(image_path))
+        self.masks = sorted(glob(mask_path))
+
+        # Sanity check
+        if len(self.images) != len(self.masks):
+            print(f"⚠️ Warning: Number of images ({len(self.images)}) "
+                  f"!= number of masks ({len(self.masks)})")
+
+        total = min(len(self.images), len(self.masks))
+
+        # --- ✅ SUBSET SELECTION ---
+        if subset_size is not None and subset_size < total:
+            # Take the first N (or random sample if you prefer)
+            self.images = self.images[:subset_size]
+            self.masks = self.masks[:subset_size]
+            self.subset_size = subset_size
+            print(f"✅ Using subset of {self.subset_size} samples (out of {total})")
+        else:
+            self.subset_size = total
+            print(f"✅ Using all {self.subset_size} samples")
+```
+
+---
+
+### 🧩 Optional: random subset (instead of first N)
+
+If you want to randomly sample files each time instead of just taking the first few, you can do:
+
+```python
+import random
+
+if subset_size is not None and subset_size < total:
+    indices = random.sample(range(total), subset_size)
+    self.images = [self.images[i] for i in indices]
+    self.masks = [self.masks[i] for i in indices]
+```
+
+That’s often useful for quick testing when your dataset is large.
+
+---
+
+### ✅ Example usage
+
+```python
+train_gen = DataGenerator2D(
+    image_path="Data/keras_slices_data/keras_slices_train/*.nii.gz",
+    mask_path="Data/keras_slices_data/keras_slices_seg_train/*.nii.gz",
+    subset_size=50   # only use 50 samples for quick debugging
+)
+```
+
+Output:
+
+```
+✅ Using subset of 50 samples (out of 1200)
+```
+
+---
+
+### 🧠 Summary
+
+| Goal                         | Code                                                    |
+| ---------------------------- | ------------------------------------------------------- |
+| Use only a subset of samples | `self.images = self.images[:subset_size]`               |
+| Or take a random subset      | `random.sample(...)`                                    |
+| Prevent index mismatch       | Subset both `images` and `masks` using the same indices |
+| Print summary                | Optional, helps debug file matching                     |
+
+---
+
+Would you like me to show a version where the subset is **split** between training and validation (e.g., 80/20) automatically? That’s often handy when using subset testing.
+
+===================================================================================================
+
+I realised that this would only ever take the first subset_size values, so I told it to add a starting index.
+
+Prompt:
+Change it to take an initial index to start the subset from
+---------------------------------------------------------------------------------------------------
+Response:
+Excellent — that’s a clean and useful addition 👌
+
+You want to be able to say, *“Take `subset_size` samples starting from `start_index`”* — so you can, for example, load slices 100–200 instead of 0–100.
+
+Here’s the updated version of your `__init__` function, with a `start_index` parameter added and properly handled:
+
+---
+
+```python
+from glob import glob
+
+class DataGenerator2D:
+    def __init__(self, image_path, mask_path, subset_size=None, start_index=0):
+        """
+        Initialize the dataset from image and mask path patterns.
+        
+        Args:
+            image_path (str): Glob path to image files, e.g. 'Data/.../train/*.nii.gz'
+            mask_path (str): Glob path to mask files, e.g. 'Data/.../seg_train/*.nii.gz'
+            subset_size (int or None): If set, limits how many samples are loaded.
+            start_index (int): Index to start the subset from (default: 0)
+        """
+        # Get sorted file lists
+        self.images = sorted(glob(image_path))
+        self.masks = sorted(glob(mask_path))
+
+        # Sanity check
+        if len(self.images) != len(self.masks):
+            print(f"⚠️ Warning: Number of images ({len(self.images)}) "
+                  f"!= number of masks ({len(self.masks)})")
+
+        total = min(len(self.images), len(self.masks))
+
+        # --- ✅ SUBSET SELECTION WITH START INDEX ---
+        if subset_size is not None:
+            # Compute slice boundaries safely
+            end_index = min(start_index + subset_size, total)
+
+            if start_index >= total:
+                raise ValueError(f"start_index ({start_index}) is beyond dataset size ({total}).")
+
+            self.images = self.images[start_index:end_index]
+            self.masks = self.masks[start_index:end_index]
+            self.subset_size = len(self.images)
+
+            print(f"✅ Using subset from index {start_index} to {end_index-1} "
+                  f"({self.subset_size} samples out of {total})")
+        else:
+            self.subset_size = total
+            print(f"✅ Using all {self.subset_size} samples")
+```
+
+---
+
+### ✅ Example usages
+
+**Case 1 – Use first 50 samples**
+
+```python
+train_gen = DataGenerator2D(
+    image_path="Data/keras_slices_data/keras_slices_train/*.nii.gz",
+    mask_path="Data/keras_slices_data/keras_slices_seg_train/*.nii.gz",
+    subset_size=50
+)
+```
+
+Output:
+
+```
+✅ Using subset from index 0 to 49 (50 samples out of 1200)
+```
+
+**Case 2 – Use 100 samples starting at index 300**
+
+```python
+train_gen = DataGenerator2D(
+    image_path="Data/keras_slices_data/keras_slices_train/*.nii.gz",
+    mask_path="Data/keras_slices_data/keras_slices_seg_train/*.nii.gz",
+    subset_size=100,
+    start_index=300
+)
+```
+
+Output:
+
+```
+✅ Using subset from index 300 to 399 (100 samples out of 1200)
+```
+
+---
+
+### 🧠 Notes
+
+* Both image and mask lists are sliced identically, so their indices stay perfectly aligned.
+* The code safely clamps `end_index` to the dataset size.
+* If you accidentally set `start_index` too high, you’ll get a clear `ValueError`.
+
+---
+
+Would you like me to show how to **split** your dataset into train/validation subsets automatically using this `start_index` logic (e.g., 80/20 split)?
+===================================================================================================
+
+Prompt:
+If I run self.images = self.images[start_index:] and the start index > the last index in self.images, what will happen?
+---------------------------------------------------------------------------------------------------
+
+Response:
+Excellent question — this is subtle but important Python behavior to understand. 👇
+
+Let’s unpack it carefully.
+
+---
+
+## 🧠 What happens when you slice past the end of a list in Python
+
+If you do:
+
+```python
+my_list = [10, 20, 30]
+start_index = 5
+subset = my_list[start_index:]
+```
+
+Python **does not throw an error**.
+Instead, you simply get an **empty list**:
+
+```python
+>>> subset
+[]
+```
+
+That’s because Python slicing is *graceful*:
+
+* Going **past the end** returns an empty list.
+* Going **partially past** just gives you up to the last element.
+* Using negative indices works from the end (e.g., `[-2:]`).
+
+So in your case:
+
+```python
+self.images = self.images[start_index:]
+```
+
+If `start_index >= len(self.images)`,
+→ `self.images` becomes an **empty list** `[]`.
+
+Same goes for `self.masks`.
+
+---
+
+## 🧨 Why that can be a problem
+
+While Python doesn’t crash, your training pipeline *will* — later, when you try to load batches or train your model.
+For example:
+
+* Your `__getitem__` might try to index into an empty list.
+* The model might receive no samples and fail during training.
+
+So it’s **safer to check and raise an error** (or print a clear warning) if this happens.
+
+---
+
+## ✅ Safe version
+
+Here’s the guard you should use:
+
+```python
+if start_index >= len(self.images):
+    raise ValueError(
+        f"start_index ({start_index}) is beyond available dataset size ({len(self.images)})."
+    )
+```
+
+If you want to be more forgiving (e.g., just warn), you could instead do:
+
+```python
+if start_index >= len(self.images):
+    print(f"⚠️ start_index ({start_index}) beyond dataset size ({len(self.images)}). No data will be loaded.")
+    self.images, self.masks = [], []
+```
+
+But in most cases, raising an error is better — because an empty dataset usually means a path or indexing mistake.
+
+---
+
+### ✅ TL;DR
+
+| Case                       | Result                                 |
+| -------------------------- | -------------------------------------- |
+| `start_index < len(list)`  | Returns sublist from that index onward |
+| `start_index == len(list)` | Returns empty list `[]`                |
+| `start_index > len(list)`  | Returns empty list `[]`                |
+| **Best practice**          | Check and raise an error if it happens |
+
+---
+
+Would you like me to show how to make your initializer automatically **wrap around** (e.g., start from the beginning if you overshoot)? That’s sometimes useful for debugging or quick sampling.
+===================================================================================================
+Prompt:
+I have modified my dataSegmenter2D to extend the pytorch Dataset.
+Should I put the tensors onto the GPU, or should that be done later?
+
+class DataSegmenter2D(Dataset):
+    """TODO."""
+
+    def __init__(self, image_path, mask_path, subset_size=None, start_index=0):
+        """
+        Initialize the dataset, or a subset of the dataset, from image and mask path patterns.
+        
+        Args:
+            image_path (str): Glob path to image files, e.g. 'Data/.../train/*.nii.gz'
+            mask_path (str): Glob path to mask files, e.g. 'Data/.../seg_train/*.nii.gz'
+            subset_size (int or None): If set, limits how many samples are loaded.
+            start_index (int): The starting index of the images to load. Images before this index are not loaded.
+        """
+
+        self.image_paths = sorted(glob(image_path))
+        self.mask_paths = sorted(glob(mask_path))
+
+        if (len(self.image_paths) != len(self.mask_paths)):
+            print(f"Warning. The number of images ({len(self.image_paths)}) does not equal the number of masks ({len(self.mask_paths)})")
+
+        self.dataset_size = min(len(self.image_paths), len(self.mask_paths))
+
+        # Remove elements before the starting index
+        if (self.dataset_size <= start_index):
+            print(f"Warning: start index ({start_index}) >= the size of the data ({self.dataset_size}). No data will be stored.")
+        self.image_paths = self.image_paths[start_index:]
+        self.mask_paths = self.mask_paths[start_index:]
+
+        # Update the size after removing elements
+        self.dataset_size = min(len(self.image_paths), len(self.mask_paths))
+        print(f"There are {self.dataset_size} samples beyond the start index")
+
+        # Use subset if specified
+        if subset_size is not None and subset_size < self.dataset_size:
+            # If we're using a subset, we reduce the number of images.
+            
+            self.image_paths = self.image_paths[:subset_size]
+            self.mask_paths = self.mask_paths[:subset_size]
+            
+            # Print first to use the old size.
+            print(f"Using subset of {subset_size} samples (out of {self.dataset_size} total)")
+            self.dataset_size = min(len(self.image_paths), len(self.mask_paths))
+        else:
+            print(f"Using all {self.dataset_size} samples")
+        
+        # Loads the subset into memory as pytorch tensors
+        self.images = torch.from_numpy(load_data_2D(self.image_paths, normImage=True))
+        self.masks = torch.from_numpy(load_data_2D(self.mask_paths, dtype=np.uint8))
+
+        print("Images shape: ", self.images.shape)
+        print("Masks shape: ", self.masks.shape)
+
+
+    def __len__(self):
+        return self.dataset_size
+
+    def __getitem__(self, idx):
+        # Get image and mask
+        return self.images[idx], self.masks[idx]
+---------------------------------------------------------------------------------------------------
+Response:
+That’s an excellent, important question — and you’re thinking about it at exactly the right time. 👏
+
+Here’s the short answer first:
+
+> ❌ **Don’t move tensors to the GPU inside your `Dataset` class.**
+> ✅ **Move them to the GPU later — inside the training loop, after they’re loaded by the DataLoader.**
+
+Now let’s go through why.
+
+---
+
+## 🧠 Why you *don’t* put tensors on GPU in the Dataset
+
+### 1. **Datasets should stay device-agnostic**
+
+A PyTorch `Dataset` should only be responsible for:
+
+* Knowing how to *load* and *preprocess* data.
+* Returning CPU tensors when indexed (e.g. `__getitem__`).
+
+The dataset class should **not care about hardware** (CPU vs GPU).
+That separation keeps your code clean and flexible — you can reuse the same dataset for:
+
+* CPU training
+* GPU training
+* multi-GPU setups
+* evaluation on CPU later, etc.
+
+---
+
+### 2. **The DataLoader runs on the CPU**
+
+When you wrap your dataset with a DataLoader:
+
+```python
+train_loader = DataLoader(dataset, batch_size=8, shuffle=True, num_workers=4)
+```
+
+The DataLoader’s workers load data *in parallel on the CPU*.
+If you try to push tensors to the GPU inside the `Dataset`, that happens **inside each worker process**, and you’ll get:
+
+* GPU memory fragmentation
+* serialization issues
+* slower loading
+* and sometimes outright crashes (`CUDA error: invalid device ordinal`).
+
+So: keep the DataLoader’s work on CPU, and move batches to GPU later.
+
+---
+
+### 3. **Move to GPU right before the model uses it**
+
+You move tensors to the GPU *after* they come out of the DataLoader:
+
+```python
+for images, masks in train_loader:
+    images = images.to(device)
+    masks = masks.to(device)
+    outputs = model(images)
+    loss = criterion(outputs, masks)
+```
+
+That way:
+
+* You load and preprocess efficiently on CPU.
+* You only transfer small batches (e.g. 8 images) to GPU each time.
+* Memory management stays clean and efficient.
+
+---
+
+### ✅ What to do instead
+
+Keep your `Dataset` exactly like this:
+
+```python
+return self.images[idx], self.masks[idx]
+```
+
+Then, in your **training loop**:
+
+```python
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+
+for images, masks in train_loader:
+    images = images.to(device, non_blocking=True)
+    masks = masks.to(device, non_blocking=True)
+
+    optimizer.zero_grad()
+    outputs = model(images)
+    loss = criterion(outputs, masks)
+    loss.backward()
+    optimizer.step()
+```
+
+The key line is `.to(device)` here, not in the dataset.
+
+---
+
+### ⚡ Optional optimization: `pin_memory=True`
+
+When you create your DataLoader, add:
+
+```python
+DataLoader(dataset, batch_size=8, shuffle=True, pin_memory=True, num_workers=4)
+```
+
+That “pins” CPU memory, which makes transfers to the GPU asynchronous and faster.
+
+---
+
+### 🔍 Quick summary table
+
+| Step                                    | CPU or GPU? | Why                       |
+| --------------------------------------- | ----------- | ------------------------- |
+| Load files (.nii.gz)                    | CPU         | I/O bound                 |
+| Convert to numpy → torch tensor         | CPU         | preprocessing step        |
+| `Dataset.__getitem__()` returns tensors | CPU         | device-agnostic           |
+| `DataLoader` batches data               | CPU         | efficient multi-threading |
+| `.to(device)` in training loop          | GPU         | compute step only         |
+
+---
+
+### 🧠 Bonus tip
+
+Your current dataset *loads everything into memory* at once:
+
+```python
+self.images = torch.from_numpy(load_data_2D(...))
+```
+
+That’s okay for small datasets, but for large MRI volumes, it might be too big.
+If you hit memory issues later, you can switch to **lazy loading**:
+
+* Don’t load all images at `__init__`.
+* Just store file paths.
+* Load and convert each `.nii.gz` file inside `__getitem__`.
+
+I can show you exactly how to modify your code to do that efficiently if you’d like.
+
+---
+
+Would you like me to show how to modify your `Dataset` to **load lazily (on-demand)** instead of loading everything upfront? That’s the standard pattern for large 3D/2D medical datasets.
+===================================================================================================
+Prompt:
+Should I be using categorical in my data loader function?
+---------------------------------------------------------------------------------------------------
+Response:
+That’s a **very good** question — and one that depends on *what kind of segmentation problem* you’re training your U-Net for.
+
+Let’s go through it clearly and precisely 👇
+
+---
+
+## 🧠 What `categorical` means in your `load_data_2D()` function
+
+Your function has this flag:
+
+```python
+def load_data_2D(imageNames, normImage=False, categorical=False, dtype=np.float32, ...):
+```
+
+If you pass `categorical=True`, it runs this:
+
+```python
+if categorical:
+    first_case = to_channels(first_case, dtype=dtype)
+```
+
+and later for each image:
+
+```python
+inImage = to_channels(inImage, dtype=dtype)
+```
+
+That function `to_channels()` one-hot encodes the segmentation mask:
+
+```python
+def to_channels(arr, dtype=np.uint8):
+    channels = np.unique(arr)
+    res = np.zeros(arr.shape + (len(channels),), dtype=dtype)
+    for c in channels:
+        res[..., c:c+1][arr == c] = 1
+    return res
+```
+
+---
+
+## 🧩 What that means practically
+
+Let’s say your segmentation mask looks like this:
+
+```
+[[0, 0, 1],
+ [1, 2, 2]]
+```
+
+* `0` = background
+* `1` = organ A
+* `2` = organ B
+
+Then:
+
+```python
+to_channels(mask)
+```
+
+creates a tensor with shape `(H, W, 3)` — where each channel corresponds to one class:
+
+```
+Channel 0 → [1, 1, 0]
+Channel 1 → [0, 0, 1]
+Channel 2 → [0, 0, 0]
+```
+
+That’s called **one-hot encoding**.
+
+---
+
+## 🧠 So — should you use `categorical=True`?
+
+### ✅ Use `categorical=True` if:
+
+* You are doing **multi-class segmentation** (e.g. background, organ A, organ B, etc.),
+* You want to train with a **multi-channel output** U-Net (e.g. `out_channels = num_classes`),
+* And you’ll use a **softmax activation** with a loss like `nn.CrossEntropyLoss()` or `nn.BCEWithLogitsLoss()` (for multi-label).
+
+Example:
+
+```python
+model = SimpleUNet(in_channels=1, out_channels=3)
+loss = nn.CrossEntropyLoss()
+```
+
+Each pixel predicts one of 3 classes.
+
+---
+
+### 🚫 Don’t use `categorical=True` if:
+
+* You are doing **binary segmentation** (foreground vs background),
+* Your masks are single-channel (0 = background, 1 = region of interest),
+* And your model outputs `out_channels = 1` with a **sigmoid** activation.
+
+Example (your current case):
+
+```python
+model = SimpleUNet(in_channels=1, out_channels=1)
+loss = nn.BCELoss()  # or BCEWithLogitsLoss if no sigmoid in model
+```
+
+Then your masks should stay shape `(H, W)` or `(1, H, W)`, *not* one-hot.
+
+---
+
+### 🧮 Quick reference table
+
+| Problem type             | Mask example        | `categorical` | Model output channels | Activation | Loss          |
+| ------------------------ | ------------------- | ------------- | --------------------- | ---------- | ------------- |
+| Binary segmentation      | 0, 1                | ❌ False       | 1                     | Sigmoid    | BCE / Dice    |
+| Multi-class segmentation | 0, 1, 2, 3          | ✅ True        | num_classes           | Softmax    | CrossEntropy  |
+| Multi-label segmentation | overlapping classes | ✅ True        | num_classes           | Sigmoid    | BCEWithLogits |
+
+---
+
+### 🧠 For your current `SimpleUNet`
+
+Your model ends with:
+
+```python
+self.sigmoid = nn.Sigmoid()
+```
+
+and
+
+```python
+self.dec1 = nn.Conv2d(32, out_channels, 1)
+```
+
+That’s a **binary segmentation setup** (1 output channel, sigmoid).
+So you should set:
+
+```python
+categorical=False
+```
+
+in your data loader function for both images and masks.
+
+---
+
+### ✅ Summary
+
+| Question                                            | Answer                |
+| --------------------------------------------------- | --------------------- |
+| Are you segmenting one object vs background?        | → `categorical=False` |
+| Are you segmenting multiple organs/tissues/classes? | → `categorical=True`  |
+| Your current U-Net uses `sigmoid` output            | → `categorical=False` |
+
+---
+
+Would you like me to show how to **extend your UNet + dataset** for multi-class segmentation (e.g. 3 output channels with softmax)? It’s a small change but really helpful to know.
+===================================================================================================
+Prompt:
+When I run this:
+model = modules.SimpleUNet(in_channels=12, out_channels=1, dropout_p=0.2)
+losses = train(model, train_loader, test_dataset, epochs=1000, lr=0.001, visualize_every=50)
+plot_loss(losses, loss_type='dice')
+
+I am getting the error:
+ValueError: expected 4D input (got 3D input)
+---------------------------------------------------------------------------------------------------
+Response:
+Excellent — this is one of those errors that seems cryptic at first, but it’s actually pointing to something very concrete and fixable. 👇
+
+---
+
+## ⚠️ The error
+
+```
+ValueError: expected 4D input (got 3D input)
+```
+
+This is a **PyTorch shape error** that usually comes from a convolution layer:
+
+```python
+nn.Conv2d(...)
+```
+
+which expects its input to have **4 dimensions**:
+`(batch_size, channels, height, width)` — i.e. **NCHW** format.
+
+---
+
+## 🧠 What’s happening in your case
+
+You created:
+
+```python
+model = SimpleUNet(in_channels=12, out_channels=1, dropout_p=0.2)
+```
+
+So the model expects **12 input channels per image**, with shape like:
+
+```
+(batch_size, 12, H, W)
+```
+
+But the error says it got a **3D input** — likely shaped like:
+
+```
+(12, H, W)   or   (H, W, 12)
+```
+
+That means your dataset (or DataLoader) is returning *per-sample tensors without a batch dimension*, or in the wrong axis order.
+
+---
+
+## 🔍 Step-by-step diagnosis
+
+### 1. Check one sample from your dataset:
+
+```python
+img, mask = train_dataset[0]
+print(img.shape, mask.shape)
+```
+
+You’ll probably see something like:
+
+```
+torch.Size([H, W, 12])
+```
+
+or
+
+```
+torch.Size([12, H, W])
+```
+
+If you see `(H, W, 12)`, the channels are **last**, but PyTorch expects them **first**.
+
+---
+
+## 🧩 The correct shape for U-Net input
+
+U-Net in PyTorch expects input as:
+
+```
+(batch_size, channels, height, width)
+```
+
+So even for a single image, before batching, it should be `(channels, H, W)`.
+
+Then, when DataLoader batches N samples, it becomes `(N, channels, H, W)` — 4D, exactly what Conv2D wants.
+
+---
+
+## ✅ Fix options
+
+### 🧩 Option 1: Fix inside your dataset
+
+If your dataset currently loads images as `(H, W, C)`, fix it in `__getitem__`:
+
+```python
+def __getitem__(self, idx):
+    image = self.images[idx]
+    mask = self.masks[idx]
+
+    # Move channels to the first dimension if needed
+    if image.ndim == 3 and image.shape[-1] < image.shape[0]:  # (H, W, C)
+        image = image.permute(2, 0, 1)
+
+    if mask.ndim == 3 and mask.shape[-1] < mask.shape[0]:
+        mask = mask.permute(2, 0, 1)
+
+    return image, mask
+```
+
+Now each image is `(C, H, W)` → after batching → `(B, C, H, W)` ✅
+
+---
+
+### 🧩 Option 2: Check your data loader
+
+Sometimes the problem happens if you feed a *single sample* directly into the model instead of a batch:
+
+```python
+# ❌ This will cause 3D input error
+image, mask = dataset[0]
+output = model(image)
+
+# ✅ Fix: add batch dimension
+output = model(image.unsqueeze(0))
+```
+
+Because `unsqueeze(0)` turns shape `(C, H, W)` → `(1, C, H, W)`.
+
+But since you’re using a DataLoader, this usually isn’t the cause — unless you accidentally passed the dataset directly to `train()` instead of a DataLoader.
+
+---
+
+### 🧩 Option 3: Sanity check your DataLoader
+
+```python
+for batch in train_loader:
+    images, masks = batch
+    print(images.shape)
+    break
+```
+
+You should see:
+
+```
+torch.Size([batch_size, 12, H, W])
+```
+
+If you see `(batch_size, H, W, 12)`, you need to permute channels in your dataset.
+
+---
+
+## 🧠 Why this happens with `.nii.gz` medical data
+
+Libraries like **nibabel** load volumes as `(H, W, C)` or `(X, Y, Z)` — channel or slice last.
+PyTorch and most CNNs expect `(C, H, W)` or `(C, D, H, W)` (for 3D).
+
+So almost always you’ll need a `np.moveaxis` or `.permute(2, 0, 1)` when converting.
+
+---
+
+## ✅ TL;DR fix
+
+Modify your dataset’s `__getitem__` to return:
+
+```python
+image = torch.from_numpy(image).float().permute(2, 0, 1)
+mask = torch.from_numpy(mask).float().unsqueeze(0)
+```
+
+Then your model will receive 4D input `(B, C, H, W)` and the error disappears.
+
+---
+
+Would you like me to show the **exact corrected version** of your `DataSegmenter2D` that guarantees all shapes (including masks) are in the correct PyTorch U-Net format `(N, C, H, W)`?
+===================================================================================================
+Prompt:
+This is part of my training loop. When I run the print statement, I get Images size: torch.Size([12, 256, 128]), masks size: torch.Size([12, 256, 128])
+
+def train(model, train_loader, test_dataset, epochs=3, lr=0.001, visualize_every=1):
+    model.to(device)
+    criterion = DiceLoss()
+    optimizer = optim.Adam(model.parameters(), lr=lr)
+
+    losses = []
+
+    print(" Starting training with Batch Norm, LeakyReLU, and Sigmoid activation...")
+    for epoch in range(epochs):
+        model.train()
+        epoch_loss = 0
+
+        # Training loop with progress
+        for batch_idx, (images, masks) in enumerate(train_loader):
+            images, masks = images.to(device), masks.to(device)
+
+            print(f"Images size: {images.size()}, masks size: {masks.size()}")
+
+            optimizer.zero_grad()
+            outputs = model(images)
+---------------------------------------------------------------------------------------------------
+Response:
+Perfect — that print statement tells us **exactly what’s wrong** 👇
+
+---
+
+## 🧩 What you’re seeing
+
+```
+Images size: torch.Size([12, 256, 128])
+masks size:  torch.Size([12, 256, 128])
+```
+
+That’s a **3D tensor**, not 4D.
+PyTorch’s `Conv2d` expects a **4D** input in the form:
+
+```
+(batch_size, channels, height, width)
+```
+
+But your tensors are currently shaped:
+
+```
+(channels, height, width)
+```
+
+— that’s **missing the batch dimension**.
+
+---
+
+## ⚙️ Why this happens
+
+It means your `train_loader` is likely not batching samples.
+This can happen if you accidentally passed **the entire dataset tensor** to the loader like this:
+
+```python
+train_loader = DataLoader(train_dataset, batch_size=None)
+```
+
+or if your dataset returns **already-stacked tensors** instead of individual samples.
+
+Looking at your `DataSegmenter2D`, you’re loading *all* the data into memory in the constructor:
+
+```python
+self.images = torch.from_numpy(load_data_2D(...))
+```
+
+That means `self.images` is a single tensor containing **all samples** stacked together.
+
+So when PyTorch calls `__getitem__(i)`, it returns `self.images[i]` — that’s **one image tensor**, shape `(12, 256, 128)`, not a batch.
+
+When you then put that into the `DataLoader`, the loader just gives you back those per-sample tensors — so **no batch dimension**.
+
+---
+
+## ✅ How to fix it
+
+### Option 1 — Use a proper DataLoader with batching
+
+Wrap your dataset in a DataLoader with a batch size:
+
+```python
+train_loader = DataLoader(train_dataset, batch_size=4, shuffle=True)
+```
+
+Then inside `__getitem__`, make sure you return **a single sample** (not all of them):
+
+```python
+def __getitem__(self, idx):
+    image = self.images[idx]
+    mask = self.masks[idx]
+    return image, mask
+```
+
+Now, `images` in your training loop will be shaped:
+
+```
+torch.Size([4, 12, 256, 128])
+```
+
+✅ Correct for Conv2D.
+
+---
+
+### Option 2 — If you want to pre-batch everything manually
+
+If you truly want to keep your dataset preloaded as one tensor (not ideal for large data), then you can just add a batch dimension before feeding to the model:
+
+```python
+outputs = model(images.unsqueeze(0))
+```
+
+That changes shape `(12, 256, 128)` → `(1, 12, 256, 128)`.
+
+But this will make your training extremely slow — it will train one image at a time.
+
+---
+
+### 🧠 Recommended fix summary
+
+✅ **Best practice for segmentation training:**
+
+* Dataset: loads individual samples `(C, H, W)`
+* DataLoader: batches them → `(B, C, H, W)`
+* Model input: `(B, C, H, W)`
+
+So your combination should look like:
+
+```python
+train_dataset = DataSegmenter2D(train_image_path, train_mask_path)
+train_loader = DataLoader(train_dataset, batch_size=4, shuffle=True)
+
+for batch_idx, (images, masks) in enumerate(train_loader):
+    print(images.shape)  # torch.Size([4, 12, 256, 128])
+```
+
+---
+
+Would you like me to show an updated version of your `DataSegmenter2D` that’s structured properly for PyTorch DataLoader use (so you can safely batch, shuffle, and stream large datasets)?
+
+===================================================================================================
+Prompt:
+This is how the data loader is created:
+
+test_dataset = dataset.DataSegmenter2D(test_img_path, test_mask_path, subset_size=(subset_size // 2))
+
+train_dataset = dataset.DataSegmenter2D(train_img_path, train_mask_path, subset_size=subset_size)
+train_loader = DataLoader(train_dataset, batch_size=12, shuffle=True)
+test_loader = DataLoader(test_dataset, batch_size=12, shuffle=False)
+---------------------------------------------------------------------------------------------------
+Response:
+Excellent — that’s the correct way to construct a PyTorch `DataLoader`.
+So if you’re **still getting 3D tensors (`[12, 256, 128]`)** instead of 4D (`[batch, channels, height, width]`), it means your `DataSegmenter2D` is returning **entire batches as single samples** instead of one `(C, H, W)` sample per index.
+
+Let’s unpack exactly why and how to fix it 👇
+
+---
+
+## 🧠 What’s happening
+
+Inside your dataset:
+
+```python
+self.images = torch.from_numpy(load_data_2D(self.image_paths, normImage=True))
+```
+
+If `load_data_2D` returns a tensor shaped like
+`(num_slices, height, width)` or `(num_slices, channels, height, width)`,
+then `self.images[idx]` gives you **a full 3D tensor**, not a 2D image.
+
+So when you use:
+
+```python
+train_loader = DataLoader(train_dataset, batch_size=12, shuffle=True)
+```
+
+PyTorch stacks 12 of those →
+`(batch_size=12, height, width)`
+→ 3D, not 4D, because there’s **no channel dimension**.
+
+---
+
+## ✅ How to fix it
+
+You just need to ensure that **each sample returned from `__getitem__` has a channel dimension**, even if it’s just one channel.
+
+Modify your dataset like this:
+
+```python
+def __getitem__(self, idx):
+    image = self.images[idx]
+    mask = self.masks[idx]
+
+    # Add channel dimension if missing
+    if image.ndim == 2:
+        image = image.unsqueeze(0)  # -> (1, H, W)
+    if mask.ndim == 2:
+        mask = mask.unsqueeze(0)
+
+    return image, mask
+```
+
+Now the `DataLoader` will batch correctly:
+
+```
+images.shape = (batch_size, channels, height, width)
+```
+
+For example:
+
+```
+torch.Size([12, 1, 256, 128])
+```
+
+or
+
+```
+torch.Size([12, 12, 256, 128])   # if you have 12 input channels
+```
+
+---
+
+## 🔍 Verify it
+
+You can add a quick check:
+
+```python
+for images, masks in train_loader:
+    print(images.shape)
+    break
+```
+
+You should see something like:
+
+```
+torch.Size([12, 12, 256, 128])
+```
+
+---
+
+## ⚙️ TL;DR
+
+| Problem                                 | Cause                                      | Fix                                                |
+| --------------------------------------- | ------------------------------------------ | -------------------------------------------------- |
+| Model expects 4D input                  | Dataset returns 3D `(C, H, W)` or `(H, W)` | Add `.unsqueeze(0)` to make `(1, H, W)` per sample |
+| Loader batching doesn’t add channel dim | Channel dim missing from dataset           | Add inside `__getitem__`                           |
+
+---
+
+Would you like to show me the `load_data_2D` function? Then I can confirm exactly what shape it’s returning and ensure it’s consistent for both images and masks.
+===================================================================================================
+Prompt:
+Okay, I changed my model code to be 
+model = modules.SimpleUNet(in_channels=1, out_channels=1, dropout_p=0.2)
+losses = train(model, train_loader, test_dataset, epochs=1000, lr=0.001, visualize_every=50)
+plot_loss(losses, loss_type='dice')
+
+since the images are greyscale, I figure there is only 1 channel. However, I am now getting the error:
+
+Traceback (most recent call last):
+  File "c:\Users\matth\Documents\COMP3710\PatternAnalysis-2025\recognition\UNetMatthewMoore\train.py", line 265, in <module>
+    losses = train(model, train_loader, test_dataset, epochs=1000, lr=0.001, visualize_every=50)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "c:\Users\matth\Documents\COMP3710\PatternAnalysis-2025\recognition\UNetMatthewMoore\train.py", line 58, in train
+    outputs = model(images)
+              ^^^^^^^^^^^^^
+  File "C:\Users\matth\miniconda3\envs\comp3710\Lib\site-packages\torch\nn\modules\module.py", line 1736, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\matth\miniconda3\envs\comp3710\Lib\site-packages\torch\nn\modules\module.py", line 1747, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "c:\Users\matth\Documents\COMP3710\PatternAnalysis-2025\recognition\UNetMatthewMoore\modules.py", line 71, in forward
+    e1 = self.enc1(x) # 64x64
+         ^^^^^^^^^^^^
+  File "C:\Users\matth\miniconda3\envs\comp3710\Lib\site-packages\torch\nn\modules\module.py", line 1736, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\matth\miniconda3\envs\comp3710\Lib\site-packages\torch\nn\modules\module.py", line 1747, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\matth\miniconda3\envs\comp3710\Lib\site-packages\torch\nn\modules\container.py", line 250, in forward
+    input = module(input)
+            ^^^^^^^^^^^^^
+  File "C:\Users\matth\miniconda3\envs\comp3710\Lib\site-packages\torch\nn\modules\module.py", line 1736, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\matth\miniconda3\envs\comp3710\Lib\site-packages\torch\nn\modules\module.py", line 1747, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\matth\miniconda3\envs\comp3710\Lib\site-packages\torch\nn\modules\conv.py", line 554, in forward
+    return self._conv_forward(input, self.weight, self.bias)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\matth\miniconda3\envs\comp3710\Lib\site-packages\torch\nn\modules\conv.py", line 549, in _conv_forward
+    return F.conv2d(
+           ^^^^^^^^^
+RuntimeError: Given groups=1, weight of size [32, 1, 3, 3], expected input[1, 12, 256, 128] to have 1 channels, but got 12 channels instead
+---------------------------------------------------------------------------------------------------
+Response:
+Excellent — this is actually a really **helpful error**, because it tells us **exactly what’s happening**:
+
+> `expected input[1, 12, 256, 128] to have 1 channels, but got 12 channels instead`
+
+---
+
+### 🔍 What this means
+
+Your model’s first convolution layer expects:
+
+```
+in_channels = 1
+```
+
+…but the actual data you’re feeding in has **12 channels** per sample:
+
+```
+images.shape = [batch, channels=12, height=256, width=128]
+```
+
+So even though you thought your input was grayscale, the dataset is giving 12 feature maps per sample.
+
+---
+
+### 🧠 Why you’re getting 12 channels
+
+In your preprocessing (`load_data_2D`), you’re probably calling:
+
+```python
+to_channels(...)
+```
+
+or loading data that already has shape `(H, W, 12)` — maybe because your MRI volumes were split into **12 slices or modalities**.
+When converted to tensors, PyTorch interprets that last dimension as *channels*, giving you 12.
+
+You can confirm this quickly:
+
+```python
+print("Image shape:", self.images.shape)
+```
+
+in your dataset after loading.
+
+If it prints something like:
+
+```
+torch.Size([N, 256, 128, 12])
+```
+
+then yes — those 12 are channels.
+
+---
+
+### ✅ You have two valid options:
+
+#### **Option 1: Keep 12 channels**
+
+If these 12 channels are meaningful (e.g., 12 MRI slices or modalities per sample),
+then your model should use:
+
+```python
+model = SimpleUNet(in_channels=12, out_channels=1)
+```
+
+This matches the actual data shape and will fix the error.
+
+#### **Option 2: Reduce to 1 channel**
+
+If you truly only want grayscale (e.g., use a single slice), you can modify your dataset’s `__getitem__`:
+
+```python
+def __getitem__(self, idx):
+    image = self.images[idx]
+    mask = self.masks[idx]
+
+    # If image has 12 channels, take one
+    if image.ndim == 3 and image.shape[0] == 12:
+        image = image[0:1, :, :]  # just take the first channel
+
+    if mask.ndim == 2:
+        mask = mask.unsqueeze(0)
+
+    return image, mask
+```
+
+This will give:
+
+```
+image.shape = [1, H, W]
+mask.shape = [1, H, W]
+```
+
+and then your current model definition (`in_channels=1`) will work fine.
+
+---
+
+### 💡 Which one should you choose?
+
+* If those 12 channels are **different slices** of the same 3D MRI volume → keep them (use `in_channels=12`).
+* If those 12 channels are **one-hot encoded class labels** or just redundant → use 1 channel.
+
+---
+
+Would you like me to take a look at your `load_data_2D` output shape (or the data sample shape) to confirm which case you’re in?
+That’ll tell us whether you should keep 12 or reduce to 1.
+===================================================================================================
+Prompt:
+The only point where the number 12 is used is here:
+
+train_loader = DataLoader(train_dataset, batch_size=12, shuffle=True)
+test_loader = DataLoader(test_dataset, batch_size=12, shuffle=False)
+
+When I run this at the end of my DataSegmented2D init function:
+
+        self.images = torch.from_numpy(load_data_2D(self.image_paths, normImage=True))
+        self.masks = torch.from_numpy(load_data_2D(self.mask_paths, dtype=np.uint8))
+
+        print("Images shape: ", self.images.shape)
+        print("Masks shape: ", self.masks.shape)
+
+I get:
+Images shape:  torch.Size([100, 256, 128])
+Masks shape:  torch.Size([100, 256, 128])
+
+The 100 is because there are 100 files being loaded.
+---------------------------------------------------------------------------------------------------
+Response:
+Perfect — that detail is **exactly what we needed** 👍
+
+So let’s walk through this carefully.
+
+---
+
+### 🧠 What your shapes mean
+
+You said:
+
+```
+Images shape: torch.Size([100, 256, 128])
+Masks shape: torch.Size([100, 256, 128])
+```
+
+That means:
+
+* You have **100 samples total**
+* Each sample is **a 2D image** of shape `(256, 128)`
+* There is **no channel dimension yet**
+
+So each individual sample (before batching) looks like this:
+
+```
+(H, W)
+```
+
+But you need it to look like this for PyTorch’s `Conv2d`:
+
+```
+(C, H, W)
+```
+
+and when you batch it, you’ll get:
+
+```
+(batch, C, H, W)
+```
+
+---
+
+### 💥 Why you’re seeing `input[1, 12, 256, 128]`
+
+Because your **batch size is 12**, and since the dataset returns `(H, W)` per sample,
+PyTorch **thinks your batch dimension is channels**, not batch.
+
+Let’s make that explicit:
+
+If your dataset returns `torch.Size([256, 128])` per sample,
+and your DataLoader has `batch_size=12`,
+PyTorch stacks them → `torch.Size([12, 256, 128])`.
+
+Your model then reads that as:
+
+```
+batch = 1, channels = 12, height = 256, width = 128
+```
+
+Hence the error:
+
+```
+expected 1 channel, got 12
+```
+
+---
+
+### ✅ Fix
+
+You need to **add a channel dimension** inside your dataset’s `__getitem__` method.
+
+Modify it like this:
+
+```python
+def __getitem__(self, idx):
+    image = self.images[idx]
+    mask = self.masks[idx]
+
+    # Add channel dimension (1, H, W)
+    if image.ndim == 2:
+        image = image.unsqueeze(0)
+    if mask.ndim == 2:
+        mask = mask.unsqueeze(0)
+
+    return image, mask
+```
+
+Now each sample returned from the dataset will have shape:
+
+```
+image.shape = [1, 256, 128]
+mask.shape  = [1, 256, 128]
+```
+
+and after batching with `batch_size=12`, you’ll get:
+
+```
+images.shape = [12, 1, 256, 128]
+masks.shape  = [12, 1, 256, 128]
+```
+
+✅ Perfect for a `UNet(in_channels=1, out_channels=1)`.
+
+---
+
+### 🧩 Quick check
+
+You can confirm by printing one batch before training:
+
+```python
+for images, masks in train_loader:
+    print("Batch images:", images.shape)
+    print("Batch masks:", masks.shape)
+    break
+```
+
+You should see:
+
+```
+Batch images: torch.Size([12, 1, 256, 128])
+Batch masks: torch.Size([12, 1, 256, 128])
+```
+
+Then your model call:
+
+```python
+outputs = model(images)
+```
+
+will run without any channel errors.
+
+---
+
+✅ **Summary:**
+
+| Problem                                           | Root cause                                              | Fix                                         |
+| ------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------- |
+| Model expects `[B, C, H, W]`, got `[1, 12, H, W]` | Missing channel dim, so batch dim mistaken for channels | Add `unsqueeze(0)` in dataset `__getitem__` |
+
+---
+
+Would you like me to show you how to normalize or augment those `(1, H, W)` samples properly using `torchvision.transforms` next? It’s usually the next step right after this fix.
+===================================================================================================
+Prompt:
+Doing that does seem to work for my UNet, however I'm having an issue with my show_examples function. When I run 
+show_examples(train_dataset, "Color Pet Dataset + Binary Masks (Normalized)")
+I get Traceback (most recent call last):
+  File "c:\Users\matth\Documents\COMP3710\PatternAnalysis-2025\recognition\UNetMatthewMoore\train.py", line 262, in <module>
+    show_examples(train_dataset, "Color Pet Dataset + Binary Masks (Normalized)")
+  File "c:\Users\matth\Documents\COMP3710\PatternAnalysis-2025\recognition\UNetMatthewMoore\train.py", line 147, in show_examples
+    im = axes[1, i].imshow(mask_np, cmap='RdBu', vmin=0, vmax=1)
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\matth\miniconda3\envs\comp3710\Lib\site-packages\matplotlib\__init__.py", line 1524, in inner
+    return func(
+           ^^^^^
+  File "C:\Users\matth\miniconda3\envs\comp3710\Lib\site-packages\matplotlib\axes\_axes.py", line 5982, in imshow
+    im.set_data(X)
+  File "C:\Users\matth\miniconda3\envs\comp3710\Lib\site-packages\matplotlib\image.py", line 685, in set_data
+    self._A = self._normalize_image_array(A)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\matth\miniconda3\envs\comp3710\Lib\site-packages\matplotlib\image.py", line 653, in _normalize_image_array
+    raise TypeError(f"Invalid shape {A.shape} for image data")
+TypeError: Invalid shape (1, 256, 128) for image data
+Remember, train_dataset is a DataSegmenter2D.
+
+
+
+def show_examples(dataset, title="Dataset Examples", n=3):
+    """Quick visualization for color demo with binary masks."""
+    fig, axes = plt.subplots(2, n, figsize=(12, 6))
+    fig.suptitle(title, fontsize=16, fontweight='bold')
+
+    for i in range(n):
+        image, mask = dataset[i]
+
+        # Denormalize image for visualization
+        img_show = denormalize_image(image)
+
+        # Show color image (transpose from CHW to HWC for matplotlib)
+        img_display = img_show.permute(1, 2, 0).numpy()  # CHW -> HWC
+        axes[0, i].imshow(img_display)
+        axes[0, i].set_title(f'Pet Image {i+1} (Color RGB)', fontweight='bold')
+        axes[0, i].axis('off')
+
+        # Debug mask values for this sample
+        mask_np = mask.numpy()
+        unique_vals = np.unique(mask_np)
+        pet_count = np.sum(mask_np == 1)
+        bg_count = np.sum(mask_np == 0)
+
+        # Show binary mask with better colormap
+        im = axes[1, i].imshow(mask_np, cmap='RdBu', vmin=0, vmax=1)
+        axes[1, i].set_title(f'Mask {i+1} (Pet:{pet_count}, BG:{bg_count})', fontweight='bold')
+        axes[1, i].axis('off')
+
+        # Add colorbar for the first image to show the scale
+        if i == 0:
+            from matplotlib.colors import ListedColormap
+            colors = ['blue', 'red']  # blue for background (0), red for pet (1)
+            cmap = ListedColormap(colors)
+            im = axes[1, i].imshow(mask_np, cmap=cmap, vmin=0, vmax=1)
+            plt.colorbar(im, ax=axes[1, i], shrink=0.6, ticks=[0, 1], label='0=BG, 1=Pet')
+
+    plt.tight_layout()
+    plt.show()
+---------------------------------------------------------------------------------------------------
+Response:
+Excellent — that error tells us exactly what’s going on 👍
+
+Your **mask tensor** has shape `(1, 256, 128)`, but `matplotlib.imshow()` only accepts:
+
+* `(H, W)` → grayscale, or
+* `(H, W, 3)` or `(H, W, 4)` → RGB(A).
+
+So the **extra leading channel dimension (1)** is the problem.
+
+---
+
+### ✅ Fix
+
+In your `show_examples()` function, just squeeze out that redundant dimension before plotting:
+
+```python
+mask_np = mask.squeeze().numpy()
+```
+
+Replace this line:
+
+```python
+mask_np = mask.numpy()
+```
+
+with the squeezed version.
+
+---
+
+### Full corrected block
+
+```python
+# Debug mask values for this sample
+mask_np = mask.squeeze().numpy()   # <- remove channel dimension if present
+unique_vals = np.unique(mask_np)
+pet_count = np.sum(mask_np == 1)
+bg_count = np.sum(mask_np == 0)
+
+# Show binary mask with better colormap
+im = axes[1, i].imshow(mask_np, cmap='RdBu', vmin=0, vmax=1)
+axes[1, i].set_title(f'Mask {i+1} (Pet:{pet_count}, BG:{bg_count})', fontweight='bold')
+axes[1, i].axis('off')
+```
+
+---
+
+### 💡 Why it happens
+
+Your dataset now returns:
+
+* `image`: `(C, H, W)` → 12 channels (for your UNet input)
+* `mask`: `(1, H, W)` → single channel for segmentation
+
+That’s perfect for PyTorch training.
+But for visualization, `imshow` expects 2D grayscale or 3D RGB, so we just remove that singleton dimension.
+
+---
+
+Would you like me to tweak `show_examples()` so it automatically handles both grayscale `(1,H,W)` **and** color `(3,H,W)` masks without needing manual edits later?
+===================================================================================================
+Prompt:
+My data set has 6 segments. I want these segments to be one-hot encoded. How would I do this with my training set?
+---------------------------------------------------------------------------------------------------
+Response:
+Perfect — now we’re talking **multi-class segmentation**. Since you have 6 segments, your masks need to be **one-hot encoded** so the network can predict each class separately. Let me walk you through it carefully.
+
+---
+
+## 1️⃣ Why one-hot encoding is needed
+
+Your current masks have shape:
+
+```
+mask: [1, H, W]  # single channel, values 0,1,2,...,5
+```
+
+For 6 segments, you want:
+
+```
+mask_one_hot: [6, H, W]
+```
+
+Where each channel corresponds to a class:
+
+* Channel 0 → pixels where mask = 0
+* Channel 1 → pixels where mask = 1
+* …
+* Channel 5 → pixels where mask = 5
+
+This allows you to use **`nn.CrossEntropyLoss`** (which expects **raw logits per class**) or **BCEWithLogitsLoss** if doing multi-label.
+
+---
+
+## 2️⃣ Update your data loader
+
+Inside `DataSegmenter2D`, you can add a function to convert masks to one-hot:
+
+```python
+def mask_to_one_hot(mask, num_classes=6):
+    """
+    Convert a mask of shape (H, W) with integer labels 0..num_classes-1
+    to one-hot encoding of shape (num_classes, H, W)
+    """
+    # mask assumed to be a torch tensor
+    one_hot = torch.zeros((num_classes, *mask.shape), dtype=torch.float32)
+    for c in range(num_classes):
+        one_hot[c] = (mask == c).float()
+    return one_hot
+```
+
+Then in `__getitem__`:
+
+```python
+def __getitem__(self, idx):
+    image = self.images[idx]  # shape: (C, H, W)
+    mask = self.masks[idx]    # shape: (1, H, W)
+
+    # remove channel if it exists
+    mask = mask.squeeze(0)    # now (H, W)
+
+    # one-hot encode
+    mask = mask_to_one_hot(mask, num_classes=6)
+
+    return image, mask
+```
+
+---
+
+## 3️⃣ Adjust your model
+
+For 6 segments:
+
+```python
+model = SimpleUNet(in_channels=1, out_channels=6, dropout_p=0.2)
+```
+
+* `in_channels=1` → grayscale image
+* `out_channels=6` → predict 6 class logits per pixel
+
+Remove the **sigmoid** from the final layer if using `CrossEntropyLoss` (it expects raw logits).
+
+---
+
+## 4️⃣ Adjust your loss
+
+Use **`nn.CrossEntropyLoss`**, which combines `softmax + NLLLoss` in one:
+
+```python
+criterion = nn.CrossEntropyLoss()
+```
+
+⚠️ Important: `CrossEntropyLoss` expects:
+
+```
+pred: [batch, num_classes, H, W]  # raw logits
+target: [batch, H, W]             # integer class labels (0..num_classes-1)
+```
+
+> That means you **should not pass one-hot masks** directly to CrossEntropyLoss. Only the integer mask is needed.
+
+So if you want one-hot masks for visualization, that’s fine — for training with CrossEntropyLoss, just pass **the original integer mask**.
+
+---
+
+### ✅ TL;DR
+
+1. **For model input:**
+   Images shape `(C, H, W)` (C=1 for grayscale).
+
+2. **For model output:**
+   U-Net `out_channels = num_classes = 6`.
+
+3. **For training:**
+
+   * `criterion = nn.CrossEntropyLoss()`
+   * Input to model: `(B, 1, H, W)`
+   * Target masks: `(B, H, W)` integer labels 0..5
+
+4. **For visualization or optional processing:**
+   Convert masks to one-hot `(6, H, W)` if needed.
+
+---
+
+I can also rewrite your **DataSegmenter2D `__getitem__`** to automatically handle **6-class masks and optional one-hot conversion for visualization**, which works cleanly with PyTorch.
+
+Do you want me to do that?
+===================================================================================================
+Prompt:
+Should only the masks be one-hot encoded?
+---------------------------------------------------------------------------------------------------
+Response:
+Exactly — **only the masks should be one-hot encoded**, not the input images. ✅
+
+Here’s why:
+
+---
+
+### 1️⃣ Input images
+
+* Your images are the actual **data** the network sees (grayscale or RGB).
+* Each pixel has **intensity values**, usually normalized (e.g., 0–1 or standard normalized).
+* **No need to one-hot encode images**, because channels already represent actual features.
+* Example shapes for input:
+
+  * Grayscale: `(1, H, W)`
+  * RGB: `(3, H, W)`
+
+---
+
+### 2️⃣ Masks / labels
+
+* The mask tells the network which **class each pixel belongs to**.
+
+* For multi-class segmentation, you can use either:
+
+  1. **Integer masks** (0, 1, 2, …) → works directly with `nn.CrossEntropyLoss`.
+
+     * Shape: `(H, W)` per sample
+  2. **One-hot masks** → shape `(num_classes, H, W)` → useful if you:
+
+     * Visualize segmentation per class
+     * Use a **loss function like BCEWithLogits** for per-class outputs
+
+* For standard multi-class segmentation in PyTorch, the most common workflow is:
+
+  * **Model outputs:** `[batch, num_classes, H, W]`
+  * **Target masks:** `[batch, H, W]` integers (not one-hot)
+  * Loss: `nn.CrossEntropyLoss()`
+
+> Only convert masks to one-hot if you need it for visualization, certain custom losses, or multi-label tasks.
+
+---
+
+### ✅ Summary Table
+
+| Tensor      | Shape for UNet | One-hot? | Notes                                                                                 |
+| ----------- | -------------- | -------- | ------------------------------------------------------------------------------------- |
+| Input image | `(C, H, W)`    | ❌ No     | Grayscale/RGB/normalized intensity                                                    |
+| Target mask | `(H, W)`       | Optional | Integer labels for CrossEntropyLoss; one-hot only for visualization or special losses |
+
+---
+
+If you want, I can rewrite your `DataSegmenter2D` so it **returns integer masks for training** but can **also return one-hot masks for visualization**, keeping everything consistent with PyTorch expectations.
+
+Do you want me to do that?
+===================================================================================================
+Prompt:
+This is my current code:
+
+
+def to_channels(arr: np.ndarray, dtype = np.uint8) -> np.ndarray:
+    channels = np.unique(arr)
+    res = np.zeros (arr.shape + ( len ( channels ),), dtype = dtype )
+    for c in channels:
+        c = int (c)
+        res[..., c:c+1][arr == c] = 1
+
+    return res
+
+
+def load_data_2D(imageNames, normImage=False, categorical=False, dtype=np.float32,
+                  getAffines=False, early_stop=False):
+    '''
+    Load medical image data from names, cases list provided into a list for each.
+
+    This function pre-allocates 4D arrays for conv2d to avoid excessive memory usage.
+
+    normImage: bool (normalise the image 0.0-1.0)
+    early_stop: Stop loading prematurely, leaves arrays mostly empty for quick loading and testing scripts.
+    '''
+    affines = []
+
+    # get fixed size
+    num = len(imageNames)
+    img = nib.load(imageNames[0])
+    first_case = img.get_fdata(caching='unchanged')
+    if len(first_case.shape) == 3:
+        first_case = first_case [:, :, 0] # sometimes extra dims, remove
+    if categorical:
+        first_case = to_channels(first_case, dtype=dtype)
+        rows, cols, channels = first_case.shape
+        images = np.zeros((num, rows, cols, channels), dtype=dtype )
+    else:
+        rows, cols = first_case.shape
+        images = np.zeros((num, rows, cols), dtype=dtype)
+
+    for i, inName in enumerate(tqdm(imageNames)):
+        niftiImage = nib.load(inName)
+        inImage = niftiImage.get_fdata(caching='unchanged') # read disk only
+        affine = niftiImage.affine
+        if len(inImage.shape) == 3:
+            inImage = inImage[:, :, 0] # sometimes extra dims in HipMRI_study data
+
+        inImage = inImage.astype(dtype)
+        if normImage:
+            #~ inImage = inImage / np.linalg.norm ( inImage )
+            #~ inImage = 255. * inImage / inImage . max ()
+            inImage = (inImage - inImage.mean()) / inImage.std()
+        if categorical:
+            inImage = to_channels(inImage, dtype=dtype)
+            images[i, :, :, :] = inImage
+        else :
+            images[i, :, :] = inImage
+
+        affines.append(affine)
+        if i > 20 and early_stop:
+            break
+
+    if getAffines:
+        return images, affines
+    else:
+        return images
+    
+
+# Modified from https://colab.research.google.com/drive/1VOsZSyRhyuHLmgoqGriQk01ub4bKNmZ1?usp=sharing#scrollTo=d9842512
+# and from the responses given by chatGPT in datasetAiUsage.txt
+class DataSegmenter2D(Dataset):
+    """TODO."""
+
+    def __init__(self, image_path, mask_path, subset_size=None, start_index=0):
+        """
+        Initialize the dataset, or a subset of the dataset, from image and mask path patterns.
+        
+        Args:
+            image_path (str): Glob path to image files, e.g. 'Data/.../train/*.nii.gz'
+            mask_path (str): Glob path to mask files, e.g. 'Data/.../seg_train/*.nii.gz'
+            subset_size (int or None): If set, limits how many samples are loaded.
+            start_index (int): The starting index of the images to load. Images before this index are not loaded.
+        """
+
+        self.image_paths = sorted(glob(image_path))
+        self.mask_paths = sorted(glob(mask_path))
+
+        if (len(self.image_paths) != len(self.mask_paths)):
+            print(f"Warning. The number of images ({len(self.image_paths)}) does not equal the number of masks ({len(self.mask_paths)})")
+
+        self.dataset_size = min(len(self.image_paths), len(self.mask_paths))
+
+        # Remove elements before the starting index
+        if (self.dataset_size <= start_index):
+            print(f"Warning: start index ({start_index}) >= the size of the data ({self.dataset_size}). No data will be stored.")
+        self.image_paths = self.image_paths[start_index:]
+        self.mask_paths = self.mask_paths[start_index:]
+
+        # Update the size after removing elements
+        self.dataset_size = min(len(self.image_paths), len(self.mask_paths))
+        print(f"There are {self.dataset_size} samples beyond the start index")
+
+        # Use subset if specified
+        if subset_size is not None and subset_size < self.dataset_size:
+            # If we're using a subset, we reduce the number of images.
+            
+            self.image_paths = self.image_paths[:subset_size]
+            self.mask_paths = self.mask_paths[:subset_size]
+            
+            # Print first to use the old size.
+            print(f"Using subset of {subset_size} samples (out of {self.dataset_size} total)")
+            self.dataset_size = min(len(self.image_paths), len(self.mask_paths))
+        else:
+            print(f"Using all {self.dataset_size} samples")
+        
+        # Loads the subset into memory as pytorch tensors
+        self.images = torch.from_numpy(load_data_2D(self.image_paths, normImage=True))
+        self.masks = torch.from_numpy(load_data_2D(self.mask_paths, dtype=np.uint8, categorical=True))
+
+        print("Images shape: ", self.images.shape)
+        print("Masks shape: ", self.masks.shape)
+        
+
+    def __len__(self):
+        return self.dataset_size
+
+    def __getitem__(self, idx):
+        # Get image and mask
+        image, mask = self.images[idx], self.masks[idx]
+        
+        # Add channel dimension if missing
+        if image.ndim == 2:
+            image = image.unsqueeze(0)  # -> (1, H, W)
+
+        # The masks are one-hot encoded, so should be the right shape.
+        
+        return image, mask
+
+
+When I try to run it, I am getting
+Traceback (most recent call last):
+  File "c:\Users\matth\Documents\COMP3710\PatternAnalysis-2025\recognition\UNetMatthewMoore\train.py", line 240, in <module>
+    train_dataset = dataset.DataSegmenter2D(train_img_path, train_mask_path, subset_size=subset_size)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "c:\Users\matth\Documents\COMP3710\PatternAnalysis-2025\recognition\UNetMatthewMoore\dataset.py", line 122, in __init__
+    self.masks = torch.from_numpy(load_data_2D(self.mask_paths, dtype=np.uint8, categorical=True))
+                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "c:\Users\matth\Documents\COMP3710\PatternAnalysis-2025\recognition\UNetMatthewMoore\dataset.py", line 59, in load_data_2D
+    images[i, :, :, :] = inImage
+    ~~~~~~^^^^^^^^^^^^
+ValueError: could not broadcast input array from shape (256,128,5) into shape (256,128,4)
+---------------------------------------------------------------------------------------------------
+Response:
+Ah — now the error is crystal clear:
+
+```
+ValueError: could not broadcast input array from shape (256,128,5) into shape (256,128,4)
+```
+
+---
+
+### 🔍 What this means
+
+Your `load_data_2D` function with `categorical=True` calls `to_channels(inImage)`:
+
+```python
+if categorical:
+    inImage = to_channels(inImage, dtype=dtype)
+    images[i, :, :, :] = inImage
+```
+
+* `to_channels` creates **one-hot channels for the unique values in `inImage`**.
+* If your first image has **4 unique values** (e.g., 0,1,2,3), `first_case.shape[-1] = 4`, so the preallocated array `images` has shape `(num, H, W, 4)`.
+* But the next image happens to have **5 unique values** (0–4) → shape `(H, W, 5)`.
+
+Now it **cannot fit into the preallocated array of 4 channels**, causing the broadcast error.
+
+---
+
+### ✅ How to fix
+
+You need to **predefine the number of classes**, instead of relying on `np.unique()` in each image.
+
+1. Add a parameter `num_classes` to `load_data_2D`:
+
+```python
+def load_data_2D(imageNames, normImage=False, categorical=False, dtype=np.float32,
+                  getAffines=False, early_stop=False, num_classes=None):
+```
+
+2. Change `to_channels` to accept `num_classes`:
+
+```python
+def to_channels(arr: np.ndarray, dtype=np.uint8, num_classes=None) -> np.ndarray:
+    if num_classes is None:
+        channels = np.unique(arr)
+        num_classes = len(channels)
+    else:
+        channels = range(num_classes)
+
+    res = np.zeros(arr.shape + (num_classes,), dtype=dtype)
+    for c in np.unique(arr):
+        res[..., c] = (arr == c).astype(dtype)
+    return res
+```
+
+3. Preallocate using `num_classes`:
+
+```python
+if categorical:
+    assert num_classes is not None, "num_classes must be set for categorical data"
+    first_case = to_channels(first_case, dtype=dtype, num_classes=num_classes)
+    rows, cols, channels = first_case.shape
+    images = np.zeros((num, rows, cols, num_classes), dtype=dtype)
+```
+
+4. In `__init__` of your dataset, specify the number of classes (6 in your case):
+
+```python
+self.masks = torch.from_numpy(load_data_2D(
+    self.mask_paths, dtype=np.uint8, categorical=True, num_classes=6
+))
+```
+
+---
+
+### 💡 Summary
+
+* The **broadcast error** happens because `to_channels` dynamically sets the number of channels per image, but the preallocated array was fixed to the first image.
+* Fix: **always specify `num_classes`**, so all masks are one-hot encoded with the same number of channels.
+
+---
+
+If you want, I can rewrite your `DataSegmenter2D` and `load_data_2D` together with **proper one-hot masks for 6 classes**, ready for multi-class UNet training. This will eliminate this broadcasting problem entirely.
+
+Do you want me to do that?
+===================================================================================================
+Prompt:
+Traceback (most recent call last):
+  File "c:\Users\matth\Documents\COMP3710\PatternAnalysis-2025\recognition\UNetMatthewMoore\train.py", line 240, in <module>
+    train_dataset = dataset.DataSegmenter2D(train_img_path, train_mask_path, subset_size=subset_size)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "c:\Users\matth\Documents\COMP3710\PatternAnalysis-2025\recognition\UNetMatthewMoore\dataset.py", line 124, in __init__
+    self.masks = torch.from_numpy(load_data_2D(self.mask_paths, dtype=np.uint8, categorical=True, num_classes=6))
+                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "c:\Users\matth\Documents\COMP3710\PatternAnalysis-2025\recognition\UNetMatthewMoore\dataset.py", line 40, in load_data_2D
+    first_case = to_channels(first_case, dtype=dtype, num_classes=num_classes)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "c:\Users\matth\Documents\COMP3710\PatternAnalysis-2025\recognition\UNetMatthewMoore\dataset.py", line 18, in to_channels
+    res[..., c] = (arr == c).astype(dtype)
+    ~~~^^^^^^^^
+IndexError: only integers, slices (`:`), ellipsis (`...`), numpy.newaxis (`None`) and integer or boolean arrays are valid indices
+---------------------------------------------------------------------------------------------------
+Response:
+Ah — now the new error makes sense:
+
+```
+IndexError: only integers, slices (`:`), ellipsis (`...`), numpy.newaxis (`None`) and integer or boolean arrays are valid indices
+```
+
+This comes from **`res[..., c] = (arr == c).astype(dtype)`** in your modified `to_channels` function.
+
+---
+
+### 🔍 Why it happens
+
+```python
+channels = range(num_classes)  # e.g., 0,1,2,3,4,5
+res = np.zeros(arr.shape + (num_classes,), dtype=dtype)
+for c in np.unique(arr):
+    res[..., c] = (arr == c).astype(dtype)
+```
+
+Notice the mismatch:
+
+* `arr` is a **2D array** `(H, W)`
+* `res` is `(H, W, num_classes)`
+* `c` comes from `np.unique(arr)` → maybe `[0,1,2,3,4,5]`, fine
+* But the problem arises if `arr` has **values outside 0..num_classes-1**.
+* Another subtlety: `res[..., c]` **expects `c` to be an integer**, which `np.unique()` returns as `np.int64`, so usually fine — but sometimes the dtype or shape of `arr` causes numpy to interpret `arr == c` as float or weird type.
+
+Also, if your `arr` is 3D `(H, W, 1)` instead of `(H, W)`, using `res[..., c]` will fail because the last dimension is size 1 — not enough to assign 6 channels.
+
+---
+
+### ✅ Safe `to_channels` implementation
+
+Here’s a robust version for **fixed `num_classes`**:
+
+```python
+def to_channels(arr: np.ndarray, num_classes: int, dtype=np.uint8) -> np.ndarray:
+    """
+    Converts a 2D array of integer labels to one-hot encoded array.
+    arr: 2D array of shape (H, W)
+    num_classes: total number of classes (e.g., 6)
+    Returns: array of shape (H, W, num_classes)
+    """
+    arr = arr.astype(np.int64)  # ensure integer indexing
+    H, W = arr.shape
+    res = np.zeros((H, W, num_classes), dtype=dtype)
+    for c in range(num_classes):
+        res[..., c] = (arr == c).astype(dtype)
+    return res
+```
+
+---
+
+### ⚡ Key points
+
+1. **Ensure `arr` is 2D** `(H, W)` before calling `to_channels`:
+
+```python
+if inImage.ndim == 3:
+    inImage = inImage[:, :, 0]
+```
+
+2. **Use fixed `num_classes`** instead of `np.unique()` for the last dimension.
+3. **Cast `arr` to integer** (`np.int64`) to prevent indexing errors.
+
+---
+
+### Example usage in your dataset
+
+```python
+self.masks = torch.from_numpy(load_data_2D(
+    self.mask_paths,
+    dtype=np.uint8,
+    categorical=True,
+    num_classes=6
+))
+```
+
+* This will produce shape: `(num_samples, H, W, 6)`
+* Then in `__getitem__`, convert to `(6, H, W)` for PyTorch:
+
+```python
+mask = self.masks[idx].permute(2, 0, 1)  # CHW
+```
+
+---
+
+If you want, I can rewrite your **`load_data_2D` and `DataSegmenter2D`** fully for **6-class segmentation**, ensuring:
+
+* Images `(C,H,W)`
+* Masks `(6,H,W)`
+* Compatible with UNet
+* No broadcasting/indexing errors
+
+Do you want me to do that?
+===================================================================================================
+Now that the dataset was in the right format for displaying the data types, I wanted to display
+them to test that the masks actually showed different segments. As such, I asked chatGPT to change
+the existing show_examples function.
+
+Prompt:
+Change this code to instead show the Hip MRI data, with the one-hot encoded masks displayed with different colour for each segment
+
+def show_examples(dataset, title="Dataset Examples", n=3):
+    """Quick visualization of some Hip MRI data, with labelled masks."""
+    fig, axes = plt.subplots(2, n, figsize=(12, 6))
+    fig.suptitle(title, fontsize=16, fontweight='bold')
+
+    for i in range(n):
+        image, mask = dataset[i]
+
+        # Denormalize image for visualization
+        img_show = denormalize_image(image)
+
+        # Show color image (transpose from CHW to HWC for matplotlib)
+        img_display = img_show.permute(1, 2, 0).numpy()  # CHW -> HWC
+        axes[0, i].imshow(img_display)
+        axes[0, i].set_title(f'Pet Image {i+1} (Color RGB)', fontweight='bold')
+        axes[0, i].axis('off')
+
+        # Debug mask values for this sample
+        mask_np = mask.squeeze().numpy() # squeeze removes the channel dimension, since we have grayscale image.
+        unique_vals = np.unique(mask_np)
+        pet_count = np.sum(mask_np == 1)
+        bg_count = np.sum(mask_np == 0)
+
+        # Show binary mask with better colormap
+        im = axes[1, i].imshow(mask_np, cmap='RdBu', vmin=0, vmax=1)
+        axes[1, i].set_title(f'Mask {i+1} (Pet:{pet_count}, BG:{bg_count})', fontweight='bold')
+        axes[1, i].axis('off')
+
+        # Add colorbar for the first image to show the scale
+        if i == 0:
+            from matplotlib.colors import ListedColormap
+            colors = ['blue', 'red']  # blue for background (0), red for pet (1)
+            cmap = ListedColormap(colors)
+            im = axes[1, i].imshow(mask_np, cmap=cmap, vmin=0, vmax=1)
+            plt.colorbar(im, ax=axes[1, i], shrink=0.6, ticks=[0, 1], label='0=BG, 1=Pet')
+
+    plt.tight_layout()
+    plt.show()
+---------------------------------------------------------------------------------------------------
+Response:
+Here’s a version of your `show_examples` function updated for **Hip MRI with one-hot encoded masks**. Each segment will be displayed in a **different color**, and the MRI images are shown in grayscale:
+
+```python
+import matplotlib.pyplot as plt
+from matplotlib.colors import ListedColormap
+import torch
+import numpy as np
+
+def show_examples(dataset, title="Hip MRI Examples", n=3, num_classes=6):
+    """
+    Visualize a few samples from a dataset of Hip MRI images with one-hot encoded masks.
+    
+    Args:
+        dataset: PyTorch Dataset (returns image, one-hot mask)
+        title: figure title
+        n: number of examples to show
+        num_classes: number of segmentation classes
+    """
+    fig, axes = plt.subplots(2, n, figsize=(4 * n, 8))
+    fig.suptitle(title, fontsize=16, fontweight='bold')
+
+    # Define a color map for masks (one color per class)
+    colors = ['black', 'red', 'green', 'blue', 'yellow', 'magenta'][:num_classes]
+    cmap = ListedColormap(colors)
+
+    for i in range(n):
+        image, mask = dataset[i]  # mask is one-hot: [C,H,W]
+
+        # Convert image to numpy for visualization
+        if image.ndim == 3 and image.shape[0] == 1:
+            img_np = image.squeeze(0).numpy()  # remove channel dim for grayscale
+        else:
+            img_np = image.permute(1, 2, 0).numpy()  # HWC if multi-channel
+
+        axes[0, i].imshow(img_np, cmap='gray')
+        axes[0, i].set_title(f'Image {i+1}', fontweight='bold')
+        axes[0, i].axis('off')
+
+        # Convert one-hot mask to a single integer mask for plotting
+        # mask: [C,H,W] -> [H,W] with values 0..num_classes-1
+        mask_np = torch.argmax(mask, dim=0).numpy()
+
+        axes[1, i].imshow(mask_np, cmap=cmap, vmin=0, vmax=num_classes-1)
+        axes[1, i].set_title(f'Mask {i+1}', fontweight='bold')
+        axes[1, i].axis('off')
+
+    plt.tight_layout()
+    plt.show()
+```
+
+### ✅ Notes:
+
+1. **Grayscale MRI images** are displayed using `cmap='gray'`.
+2. **One-hot masks** are converted to a single integer per pixel using `torch.argmax(mask, dim=0)`.
+3. **Colors per segment** are defined with `ListedColormap`. You can customize the `colors` list if needed.
+4. The function works with **any number of classes** by adjusting `num_classes`.
+
+---
+
+If you want, I can also **add a colorbar** that labels each Hip MRI segment, so you can tell exactly which color corresponds to which anatomical segment. This is often useful for debugging.
+
+Do you want me to add that?
+===================================================================================================
+Prompt:
+Implement the colour bar. Here is the original colour bar code:
+
+# Add colorbar for the first image to show the scale
+        if i == 0:
+            from matplotlib.colors import ListedColormap
+            colors = ['blue', 'red']  # blue for background (0), red for pet (1)
+            cmap = ListedColormap(colors)
+            im = axes[1, i].imshow(mask_np, cmap=cmap, vmin=0, vmax=1)
+            plt.colorbar(im, ax=axes[1, i], shrink=0.6, ticks=[0, 1], label='0=BG, 1=Pet')
+
+The segments for the hip mri are empty, body outline, bone, bladder, rectum, and prostate
+---------------------------------------------------------------------------------------------------
+Response:
+Perfect! We can add a colorbar to the Hip MRI visualization, labeling each segment appropriately. Here’s your updated `show_examples` function:
+
+```python
+import matplotlib.pyplot as plt
+from matplotlib.colors import ListedColormap
+import torch
+import numpy as np
+
+def show_examples(dataset, title="Hip MRI Examples", n=3, num_classes=6):
+    """
+    Visualize a few samples from a dataset of Hip MRI images with one-hot encoded masks.
+    
+    Args:
+        dataset: PyTorch Dataset (returns image, one-hot mask)
+        title: figure title
+        n: number of examples to show
+        num_classes: number of segmentation classes
+    """
+    fig, axes = plt.subplots(2, n, figsize=(4 * n, 8))
+    fig.suptitle(title, fontsize=16, fontweight='bold')
+
+    # Define colors and labels for Hip MRI segments
+    segment_labels = ['Empty', 'Body Outline', 'Bone', 'Bladder', 'Rectum', 'Prostate'][:num_classes]
+    segment_colors = ['black', 'orange', 'blue', 'green', 'red', 'magenta'][:num_classes]
+    cmap = ListedColormap(segment_colors)
+
+    for i in range(n):
+        image, mask = dataset[i]  # mask is one-hot: [C,H,W]
+
+        # Convert image to numpy for visualization
+        if image.ndim == 3 and image.shape[0] == 1:
+            img_np = image.squeeze(0).numpy()  # remove channel dim for grayscale
+        else:
+            img_np = image.permute(1, 2, 0).numpy()  # HWC if multi-channel
+
+        axes[0, i].imshow(img_np, cmap='gray')
+        axes[0, i].set_title(f'Image {i+1}', fontweight='bold')
+        axes[0, i].axis('off')
+
+        # Convert one-hot mask to integer mask for plotting
+        mask_np = torch.argmax(mask, dim=0).numpy()
+
+        im = axes[1, i].imshow(mask_np, cmap=cmap, vmin=0, vmax=num_classes-1)
+        axes[1, i].set_title(f'Mask {i+1}', fontweight='bold')
+        axes[1, i].axis('off')
+
+        # Add colorbar for the first mask only
+        if i == 0:
+            cbar = plt.colorbar(im, ax=axes[1, i], shrink=0.6, ticks=range(num_classes))
+            cbar.ax.set_yticklabels(segment_labels)
+            cbar.set_label('Hip MRI Segments', rotation=270, labelpad=15)
+
+    plt.tight_layout()
+    plt.show()
+```
+
+---
+
+### ✅ Notes on this version:
+
+1. The **colorbar shows each segment** with its corresponding color.
+2. Segment order matches the one-hot encoding:
+
+   ```
+   0 = Empty
+   1 = Body Outline
+   2 = Bone
+   3 = Bladder
+   4 = Rectum
+   5 = Prostate
+   ```
+3. Only the first mask gets a colorbar, keeping the figure clean.
+
+This will give you a clear visualization of both **grayscale MRI slices** and **segmentation masks with labeled colors**.
+
+Do you want me to also **overlay the masks on the MRI images** for better visual clarity?
+===================================================================================================
+Next, I needed to replicate and modify this code for showing epoch predictions
+
+Prompt:
+Alter this epoch predictions function to use the same system as the show_examples function, and to work with the hip mri data
+
+def show_epoch_predictions(model, dataset, epoch, n=3):
+    """Show model predictions after a specific epoch."""
+    model.eval()
+    fig, axes = plt.subplots(3, n, figsize=(12, 9))
+    fig.suptitle(f'🎯 Predictions After Epoch {epoch}', fontsize=16, fontweight='bold')
+
+    with torch.no_grad():
+        for i in range(n):
+            image, true_mask = dataset[i]
+
+            # Predict with sigmoid model
+            pred = model(image.unsqueeze(0).to(device))
+            # Get pet class probability and convert to binary
+            pred_pet_prob = pred[0, 0].cpu().numpy()  # Organ class probability
+            pred_binary = (pred_pet_prob > 0.5).astype(int)  # Binary prediction
+
+            # Denormalize image for visualization
+            img_show = denormalize_image(image)
+
+            # Show original color image (transpose from CHW to HWC for matplotlib)
+            img_display = img_show.permute(1, 2, 0).numpy()  # CHW -> HWC
+            axes[0, i].imshow(img_display)
+            axes[0, i].set_title(f'Original {i+1}', fontweight='bold')
+            axes[0, i].axis('off')
+
+            # Show ground truth binary mask
+            axes[1, i].imshow(true_mask, cmap='RdYlBu_r', vmin=0, vmax=1)
+            axes[1, i].set_title(f'Ground Truth {i+1}', fontweight='bold')
+            axes[1, i].axis('off')
+
+            # Show prediction with accuracy
+            axes[2, i].imshow(pred_binary, cmap='RdYlBu_r', vmin=0, vmax=1)
+            accuracy = np.mean(pred_binary == true_mask.numpy())
+            axes[2, i].set_title(f'Prediction {i+1} (Acc: {accuracy:.3f})', fontweight='bold')
+            axes[2, i].axis('off')
+
+    plt.tight_layout()
+    plt.show()
+    model.train()  # Switch back to training mode
+---------------------------------------------------------------------------------------------------
+Response:
+Here’s a modified `show_epoch_predictions` function adapted for **Hip MRI** data, with **one-hot encoded masks** and the same color/label system as your `show_examples` function:
+
+```python
+import matplotlib.pyplot as plt
+from matplotlib.colors import ListedColormap
+import torch
+import numpy as np
+
+def show_epoch_predictions(model, dataset, epoch, n=3, num_classes=6):
+    """
+    Show model predictions after a specific epoch for Hip MRI dataset.
+
+    Args:
+        model: trained PyTorch UNet model
+        dataset: PyTorch Dataset returning (image, one-hot mask)
+        epoch: current epoch number (for title)
+        n: number of samples to show
+        num_classes: number of segmentation classes
+    """
+    model.eval()
+    fig, axes = plt.subplots(3, n, figsize=(4*n, 12))
+    fig.suptitle(f'🎯 Predictions After Epoch {epoch}', fontsize=16, fontweight='bold')
+
+    # Segment labels and colors (same as show_examples)
+    segment_labels = ['Empty', 'Body Outline', 'Bone', 'Bladder', 'Rectum', 'Prostate'][:num_classes]
+    segment_colors = ['black', 'orange', 'blue', 'green', 'red', 'magenta'][:num_classes]
+    cmap = ListedColormap(segment_colors)
+
+    with torch.no_grad():
+        for i in range(n):
+            image, true_mask = dataset[i]
+
+            # Ensure image has batch dim and move to device
+            image_batch = image.unsqueeze(0).to(device)  # [1, C, H, W]
+
+            # Predict
+            pred = model(image_batch)  # Output shape: [1, num_classes, H, W] if multi-class
+            pred_mask = torch.argmax(pred.squeeze(0), dim=0).cpu().numpy()  # [H, W]
+
+            # Ground truth: convert one-hot to class indices
+            true_mask_np = torch.argmax(true_mask, dim=0).numpy()
+
+            # Denormalize image for display
+            if image.ndim == 3 and image.shape[0] == 1:
+                img_np = image.squeeze(0).numpy()  # grayscale
+            else:
+                img_np = image.permute(1, 2, 0).numpy()  # HWC
+
+            # Show original MRI
+            axes[0, i].imshow(img_np, cmap='gray')
+            axes[0, i].set_title(f'Image {i+1}', fontweight='bold')
+            axes[0, i].axis('off')
+
+            # Show ground truth mask
+            im_gt = axes[1, i].imshow(true_mask_np, cmap=cmap, vmin=0, vmax=num_classes-1)
+            axes[1, i].set_title(f'Ground Truth {i+1}', fontweight='bold')
+            axes[1, i].axis('off')
+
+            # Show predicted mask
+            im_pred = axes[2, i].imshow(pred_mask, cmap=cmap, vmin=0, vmax=num_classes-1)
+            accuracy = np.mean(pred_mask == true_mask_np)
+            axes[2, i].set_title(f'Prediction {i+1} (Acc: {accuracy:.3f})', fontweight='bold')
+            axes[2, i].axis('off')
+
+            # Add colorbar for first prediction only
+            if i == 0:
+                cbar = plt.colorbar(im_pred, ax=axes[2, i], shrink=0.6, ticks=range(num_classes))
+                cbar.ax.set_yticklabels(segment_labels)
+                cbar.set_label('Hip MRI Segments', rotation=270, labelpad=15)
+
+    plt.tight_layout()
+    plt.show()
+    model.train()
+```
+
+---
+
+### ✅ Key changes:
+
+1. **One-hot masks** are converted to integer labels using `torch.argmax`.
+2. Prediction also uses `torch.argmax` along the class/channel dimension.
+3. Original MRI images are shown in **grayscale**.
+4. Masks (ground truth and prediction) use a **consistent color map** with labeled colorbar.
+5. Accuracy per sample is computed as the fraction of pixels correctly classified.
+
+This will now work seamlessly with your **Hip MRI dataset with 6 segmented regions**.
+
+Do you want me to also **overlay the predicted masks on the MRI images** for better visual comparison?
+===================================================================================================
+In order to test the epoch predictions, an epoch actually has to be completed. To do this, 
+the loss function needs to be fixed to work with the data set's multiple segments
+
+Prompt:
+Change this dice loss function to work with multiple classes, rather than being binary like it is here
+
+
+class DiceLoss(nn.Module):
+    """Dice Loss for image classification
+
+    Dice Loss = 1 - Dice Coefficient
+    Dice Coefficient = (2 * |X ∩ Y|) / (|X| + |Y|)
+
+    Args:
+        smooth (float): Smoothing factor to avoid division by zero (default: 1e-6)
+    """
+    def __init__(self, smooth=1e-6):
+        super(DiceLoss, self).__init__()
+        self.smooth = smooth
+
+    def forward(self, predictions, targets):
+        """
+        Args:
+            predictions: Sigmoid output from model [B, H, W] (values between 0-1)
+            targets: Binary ground truth [B, H, W] (values 0 or 1)
+        """
+        # Flatten tensors using reshape to handle non-contiguous memory layout
+        predictions = predictions.reshape(-1)
+        targets = targets.reshape(-1).float()
+
+        # Calculate intersection and union
+        intersection = (predictions * targets).sum()
+        dice_coeff = (2.0 * intersection + self.smooth) / (predictions.sum() + targets.sum() + self.smooth)
+
+        # Return Dice Loss (1 - Dice Coefficient)
+        return 1 - dice_coeff
+---------------------------------------------------------------------------------------------------
+Response:
+Perfect — to make your **DiceLoss** work with **multi-class segmentation** (like your 6-class Hip MRI masks), you need to:
+
+1. Compute the Dice coefficient **per class**,
+2. Then average across all classes (macro-average).
+
+Here’s a modified and fully working version:
+
+---
+
+### ✅ **Multi-Class Dice Loss Implementation**
+
+```python
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+class DiceLoss(nn.Module):
+    """Multi-class Dice Loss for segmentation tasks.
+    
+    Dice Loss = 1 - (2 * |X ∩ Y|) / (|X| + |Y|)
+
+    Works with softmax predictions and one-hot encoded targets.
+    """
+
+    def __init__(self, smooth=1e-6):
+        super(DiceLoss, self).__init__()
+        self.smooth = smooth
+
+    def forward(self, predictions, targets):
+        """
+        Args:
+            predictions: Raw model outputs (logits) or probabilities [B, C, H, W]
+            targets: One-hot encoded ground truth masks [B, C, H, W]
+        """
+
+        # If predictions are not probabilities, apply softmax across classes
+        if predictions.shape != targets.shape:
+            raise ValueError(f"Shape mismatch: predictions {predictions.shape}, targets {targets.shape}")
+
+        # Convert logits to probabilities (if not already)
+        if not torch.all((predictions >= 0) & (predictions <= 1)):
+            predictions = F.softmax(predictions, dim=1)
+
+        # Flatten each class for batchwise computation
+        predictions = predictions.contiguous().view(predictions.shape[0], predictions.shape[1], -1)
+        targets = targets.contiguous().view(targets.shape[0], targets.shape[1], -1).float()
+
+        # Compute intersection and union per class
+        intersection = (predictions * targets).sum(dim=2)
+        dice_score = (2.0 * intersection + self.smooth) / (
+            predictions.sum(dim=2) + targets.sum(dim=2) + self.smooth
+        )
+
+        # Average across classes and batch
+        dice_loss = 1 - dice_score.mean()
+
+        return dice_loss
+```
+
+---
+
+### ✅ **How to Use It**
+
+If your model outputs **logits** (not probabilities), pass them directly:
+
+```python
+criterion = DiceLoss()
+loss = criterion(pred_logits, one_hot_masks)
+```
+
+If your model already outputs **softmax probabilities**, it will skip the softmax conversion.
+
+---
+
+### 🧠 Notes:
+
+* Input shapes: `[batch_size, num_classes, height, width]`
+* Works perfectly with your **one-hot encoded masks** from the dataset.
+* You can easily extend it to **class-weighted Dice loss** if some classes are rare — just ask and I can show that variant too.
+
+Would you like me to merge **CrossEntropyLoss + DiceLoss** into a **combined hybrid loss** (common in multi-class medical segmentation)?
+===================================================================================================
+By this point, the model was not crashing, but it was not training properly. I had several 
+ideas on why this was.
+
+Prompt:
+Here is my training code. I have several issues.
+1. I don't think the GPU is being properly utilitsed. The device is correctly set to cuda, but I don't think things are being sent to the device.
+2. I think something must be wrong with either the Dice score function or the prediction function. While training, the dice score goes down over time, but when testing the accuracy is extremely low. The test seems to show the body of the prediction is the only thing being identified, with nothing else.
+Let me know if there might be other reasons I am encountering these issues other than the ones I've suggested.
+
+
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+import torch.optim as optim
+from torch.utils.data import DataLoader, Dataset
+import torchvision.transforms as transforms
+import torchvision.transforms.functional as TF
+
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.colors import ListedColormap
+import os
+from PIL import Image
+from tqdm import tqdm
+import random
+import modules
+import dataset
+
+# Check if CUDA is available
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+print(f'Using device: {device}')
+
+# Set random seeds for reproducibility
+torch.manual_seed(42)
+np.random.seed(42)
+random.seed(42)
+if torch.cuda.is_available():
+    torch.cuda.manual_seed(42)
+
+def train(model, train_loader, test_dataset, epochs=3, lr=0.001, visualize_every=1):
+    model.to(device)
+    criterion = DiceLoss()
+    optimizer = optim.Adam(model.parameters(), lr=lr)
+
+    losses = []
+
+    print(" Starting training with Batch Norm, LeakyReLU, and Sigmoid activation...")
+    for epoch in range(epochs):
+        model.train()
+        epoch_loss = 0
+
+        # Training loop with progress
+        for batch_idx, (images, masks) in enumerate(train_loader):
+            images, masks = images.to(device), masks.to(device)
+
+            optimizer.zero_grad()
+            outputs = model(images)
+
+            # print the shape of outputs and masks for debugging
+            # print(f"Predicted shape: {outputs.shape}, masks shape: {masks.shape}")
+            loss = criterion(outputs, masks)
+
+            # Backward pass
+            loss.backward()
+            optimizer.step()
+
+            epoch_loss += loss.item()
+
+        avg_loss = epoch_loss / len(train_loader)
+        losses.append(avg_loss)
+        print(f"📈 Epoch {epoch+1}/{epochs} Complete: Avg Loss = {avg_loss:.4f}")
+
+        # Visualize predictions after each epoch (or every few epochs)
+        if (epoch) % visualize_every == 0:
+            show_epoch_predictions(model, test_dataset, epoch + 1, n=3)
+
+    print(" Training complete with enhanced U-Net!")
+    return losses
+
+
+class DiceLoss(nn.Module):
+    """Multi-class Dice Loss function
+
+    Dice Loss = 1 - Dice Coefficient
+    Dice Coefficient = (2 * |X ∩ Y|) / (|X| + |Y|)
+
+    Args:
+        smooth (float): Smoothing factor to avoid division by zero (default: 1e-6)
+    """
+    def __init__(self, smooth=1e-6):
+        super(DiceLoss, self).__init__()
+        self.smooth = smooth
+
+    def forward(self, predictions, targets):
+        """
+        Args:
+            predictions: Raw model outputs or propabilities [B, C, H, W]
+            targets: One-hot encoded ground truth masks [B, C, H, W]
+        """
+        # If predictions are not probabilities, apply softmax across classes
+        if predictions.shape != targets.shape:
+            raise ValueError(f"Shape mismatch: predictions {predictions.shape}, targets {targets.shape}")
+
+        # Convert logits to probabilities (if not already)
+        if not torch.all((predictions >= 0) & (predictions <= 1)):
+            predictions = F.softmax(predictions, dim=1)
+
+        # Flatten each class for batchwise computation
+        predictions = predictions.contiguous().view(predictions.shape[0], predictions.shape[1], -1)
+        targets = targets.contiguous().view(targets.shape[0], targets.shape[1], -1).float()
+
+        # Compute intersection and union per class
+        intersection = (predictions * targets).sum(dim=2)
+        dice_score = (2.0 * intersection + self.smooth) / (
+            predictions.sum(dim=2) + targets.sum(dim=2) + self.smooth
+        )
+
+        # Average across classes and batch
+        dice_loss = 1 - dice_score.mean()
+
+        return dice_loss
+    
+
+#create visualization functions
+
+def denormalize_image(tensor):
+    """Denormalize a tensor image with ImageNet mean and std."""
+    mean = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
+    std = torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1)
+    denorm_tensor = tensor * std + mean
+    return torch.clamp(denorm_tensor, 0, 1)
+
+def show_examples(dataset, title="Dataset Examples", n=5, num_classes=6, starting_index=0):
+    """Quick visualization of some Hip MRI data, with labelled masks."""
+    fig, axes = plt.subplots(2, n, figsize=(12, 6))
+    fig.suptitle(title, fontsize=16, fontweight='bold')
+
+    # Define a color map for masks (one color per class)
+    segment_labels = ['Empty', 'Body Outline', 'Bone', 'Bladder', 'Rectum', 'Prostate'][:num_classes]
+    segment_colors = ['black', 'red', 'green', 'blue', 'yellow', 'magenta'][:num_classes]
+    cmap = ListedColormap(segment_colors) # type: ignore
+
+    for i in range(n):
+        index = i + starting_index
+        image, mask = dataset[index] # mask is one-hot: [C, H, W]. 
+
+        # Denormalize image for visualization
+        img_show = denormalize_image(image)
+
+        # Show image (transpose from CHW to HWC for matplotlib)
+        img_display = img_show.permute(1, 2, 0).numpy()  # CHW -> HWC
+        axes[0, i].imshow(img_display, cmap='gray')
+        axes[0, i].set_title(f'Hip Image {index+1}', fontweight='bold')
+        axes[0, i].axis('off')
+
+        # Convert one-hot mask to a single integer mask for plotting
+        # mask: [C,H,W] -> [H,W] with values 0..num_classes-1
+        mask_np = torch.argmax(mask, dim=0).numpy()
+
+        im = axes[1, i].imshow(mask_np, cmap=cmap, vmin=0, vmax=num_classes-1)
+        axes[1, i].set_title(f'Mask {index+1}', fontweight='bold')
+        axes[1, i].axis('off')
+
+        # Add colorbar for the first image to show the scale
+        if i == 0:
+            cbar = plt.colorbar(im, ax=axes[1, i], shrink=0.6, ticks=range(num_classes))
+            cbar.ax.set_yticklabels(segment_labels)
+            cbar.set_label('Hip MRI Segments', rotation=270, labelpad=15)
+
+    plt.tight_layout()
+    plt.show()
+
+def show_epoch_predictions(model, dataset, epoch, n=3, num_classes=6):
+    """Show model predictions after a specific epoch."""
+    model.eval()
+    fig, axes = plt.subplots(3, n, figsize=(12, 9))
+    fig.suptitle(f'🎯 Predictions After Epoch {epoch}', fontsize=16, fontweight='bold')
+
+    # Segment labels and colors (same as show_examples)
+    segment_labels = ['Empty', 'Body Outline', 'Bone', 'Bladder', 'Rectum', 'Prostate'][:num_classes]
+    segment_colors = ['black', 'orange', 'blue', 'green', 'red', 'magenta'][:num_classes]
+    cmap = ListedColormap(segment_colors)
+
+    with torch.no_grad():
+        for i in range(n):
+            image, true_mask = dataset[i]
+
+            # Predict with sigmoid model
+            pred = model(image.unsqueeze(0).to(device)) # The unsqueeze makes sure it has batch dimension
+            pred_mask = torch.argmax(pred.squeeze(0), dim=0).cpu().numpy() # [H, W]
+
+            # Ground truth: convert one-hot to class indices
+            true_mask_np = torch.argmax(true_mask, dim=0).numpy()
+
+            # Denormalize image for visualization
+            img_show = denormalize_image(image)
+
+            # Show original color image (transpose from CHW to HWC for matplotlib)
+            img_display = img_show.permute(1, 2, 0).numpy()  # CHW -> HWC
+            axes[0, i].imshow(img_display, cmap='gray')
+            axes[0, i].set_title(f'Original {i+1}', fontweight='bold')
+            axes[0, i].axis('off')
+
+            # Show ground truth mask
+            axes[1, i].imshow(true_mask_np, cmap=cmap, vmin=0, vmax=num_classes)
+            axes[1, i].set_title(f'Ground Truth {i+1}', fontweight='bold')
+            axes[1, i].axis('off')
+
+            # Show prediction with accuracy
+            axes[2, i].imshow(pred_mask, cmap=cmap, vmin=0, vmax=1)
+            accuracy = np.mean(pred_mask == true_mask.numpy())
+            axes[2, i].set_title(f'Prediction {i+1} (Acc: {accuracy:.3f})', fontweight='bold')
+            axes[2, i].axis('off')
+
+    plt.tight_layout()
+    plt.show()
+    model.train()  # Switch back to training mode
+
+# Quick visualization of loss
+def plot_loss(losses, loss_type='dice'):
+    plt.figure(figsize=(8, 4))
+    plt.plot(losses, 'bo-', linewidth=2, markersize=8)
+
+    title_map = {
+        'bce': '🔥 Training Loss (BCE)',
+        'dice': '🔥 Training Loss (Dice)',
+        'combined': '🔥 Training Loss (Combined BCE + Dice)'
+    }
+    plt.title(title_map.get(loss_type, '🔥 Training Loss'), fontsize=14, fontweight='bold')
+    plt.xlabel('Epoch')
+    plt.ylabel('Loss')
+    plt.grid(True, alpha=0.3)
+    plt.show()
+
+# Create datasets with subset for faster training/demo
+# Set subset_size=None to use full dataset, or specify a number for quick demo
+subset_size = 500  # Use 100 samples for demo
+# subset_size = None  # Uncomment this to use full dataset
+
+print("🔄 Loading datasets (normalized to zero mean & unit std)...")
+# Get file lists
+print("Getting training data")
+train_img_path = dataset.get_image_path_hip_mri('train', 'image')
+train_mask_path = dataset.get_image_path_hip_mri('train', 'mask')
+train_dataset = dataset.DataSegmenter2D(train_img_path, train_mask_path, subset_size=subset_size)
+print(f"Number of training samples: {len(train_dataset)}")
+
+print("Getting validation data")
+validate_img_path = dataset.get_image_path_hip_mri('validate', 'image')
+validate_mask_path = dataset.get_image_path_hip_mri('validate', 'mask')
+validate_dataset = dataset.DataSegmenter2D(validate_img_path, validate_mask_path, subset_size=(subset_size // 2))
+print(f"Number of validation samples: {len(validate_dataset)}")
+
+print("Getting testing data")
+test_img_path = dataset.get_image_path_hip_mri('test', 'image')
+test_mask_path = dataset.get_image_path_hip_mri('test', 'mask')
+test_dataset = dataset.DataSegmenter2D(test_img_path, test_mask_path, subset_size=(subset_size // 2))
+print(f"Number of test samples: {len(test_dataset)}")
+
+# Data loaders
+train_loader = DataLoader(train_dataset, batch_size=12, shuffle=True)
+test_loader = DataLoader(test_dataset, batch_size=12, shuffle=False)
+
+# Show examples
+show_examples(train_dataset, "Initial examples", starting_index=30)
+
+# 1 input channel because grayscale, 6 output channels because 6 segments
+model = modules.SimpleUNet(in_channels=1, out_channels=6, dropout_p=0.2)
+losses = train(model, train_loader, test_dataset, epochs=102, lr=0.001, visualize_every=50)
+plot_loss(losses, loss_type='dice')
+
+
+
+In case it is useful, here is also my SimpleUNet:
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+import torch.optim as optim
+from torch.utils.data import DataLoader, Dataset
+import torchvision.transforms as transforms
+import torchvision.transforms.functional as TF
+
+import numpy as np
+import matplotlib.pyplot as plt
+import os
+from PIL import Image
+from tqdm import tqdm
+import random
+
+# Check if CUDA is available
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+print(f'Using device: {device}')
+
+# Set random seeds for reproducibility
+torch.manual_seed(42)
+np.random.seed(42)
+random.seed(42)
+if torch.cuda.is_available():
+    torch.cuda.manual_seed(42)
+
+class SimpleUNet(nn.Module):
+    """Simplified U-Net for demo purposes with batch normalization, LeakyReLU, dropout and sigmoid activation."""
+
+    def __init__(self, in_channels=3, out_channels=1, dropout_p=0.2):
+        super().__init__()
+
+        # Encoder (downsampling)
+        self.enc1 = self._conv_block(in_channels, 32, dropout_p)
+        self.enc2 = self._conv_block(32, 64, dropout_p)
+        self.enc3 = self._conv_block(64, 128, dropout_p)
+
+        # Decoder (upsampling)
+        # The +64 and +32 are to account fo the skip connections from the encoder
+        self.dec3 = self._conv_block(128 + 64, 64, dropout_p)
+        self.dec2 = self._conv_block(64 + 32, 32, dropout_p)
+        self.dec1 = nn.Conv2d(32, out_channels, 1)
+
+        self.pool = nn.MaxPool2d(2)
+        self.upsample = nn.Upsample(scale_factor=2, mode='bilinear', align_corners=True)
+        self.sigmoid = nn.Sigmoid()  # Sigmoid activation for final output
+
+    def _conv_block(self, in_ch, out_ch, dropout_p=0.2):
+        """Conv block with batch normalization and LeakyReLU:
+        Conv -> BN -> LeakyReLU -> Dropout -> Conv -> BN -> LeakyReLU -> Dropout"""
+        return nn.Sequential(
+            nn.Conv2d(in_ch, out_ch, 3, padding=1),
+            nn.BatchNorm2d(out_ch),
+            nn.LeakyReLU(negative_slope=0.2, inplace=True),
+            nn.Dropout2d(dropout_p),
+            nn.Conv2d(out_ch, out_ch, 3, padding=1),
+            nn.BatchNorm2d(out_ch),
+            nn.LeakyReLU(negative_slope=0.2, inplace=True),
+            nn.Dropout2d(dropout_p)
+        )
+
+    def forward(self, x):
+        # Encoder
+        e1 = self.enc1(x) # 64x64
+        e2 = self.enc2(self.pool(e1))  # 32x32
+        e3 = self.enc3(self.pool(e2))  # 16x16
+
+        # Decoder with skip connections
+        d3 = self.dec3(torch.cat([self.upsample(e3), e2], 1))  # 32x32
+        d2 = self.dec2(torch.cat([self.upsample(d3), e1], 1))  # 64x64
+        out = self.dec1(d2)
+
+        # Apply sigmoid activation to final output
+        out = self.sigmoid(out)
+
+        return out
+---------------------------------------------------------------------------------------------------
+Response:
+Great — thank you for sharing the full context, this helps a lot.
+You’ve identified two of the most common and correct pain points when training multi-class segmentation models like this.
+
+Let’s go through your issues methodically.
+
+---
+
+## ⚠️ Problem 1: GPU not being properly utilized
+
+Even though `device = torch.device("cuda")` is set correctly, several things in your code **prevent the GPU from being used effectively**:
+
+### 1️⃣ The model is correctly moved to GPU (`model.to(device)`), ✅ but:
+
+* Inside your `show_epoch_predictions`, you call:
+
+  ```python
+  image, true_mask = dataset[i]
+  ```
+
+  — which loads a CPU tensor, and you only move the **image** to GPU (`.to(device)`), not the mask.
+  That’s fine for inference, but it’s important that in training, both `images` and `masks` in the dataloader batch are `.to(device)` — which you **do** in the training loop, so training *should* run on GPU.
+
+✅ So GPU should be used for training, but…
+
+### 2️⃣ The problem may be that tensors are **not contiguous** or of the wrong dtype:
+
+In `DataSegmenter2D`, masks are loaded as `uint8`.
+When you do:
+
+```python
+images, masks = images.to(device), masks.to(device)
+```
+
+If masks are integer-type tensors, PyTorch will throw a silent warning (or no-op) because `.to(device)` can’t move non-floating tensors to CUDA unless you cast them properly.
+
+So ensure:
+
+```python
+images = images.float().to(device)
+masks = masks.float().to(device)
+```
+
+✅ **Fix:**
+In your training loop:
+
+```python
+for batch_idx, (images, masks) in enumerate(train_loader):
+    images = images.float().to(device)
+    masks = masks.float().to(device)
+```
+
+---
+
+## ⚠️ Problem 2: Dice score decreasing and poor test predictions
+
+You’re absolutely right — this is very likely due to **output activation and loss mismatch**.
+
+Let’s explain.
+
+---
+
+### 🔍 Root cause 1: Using `Sigmoid` for multi-class output
+
+Your `SimpleUNet` ends with:
+
+```python
+self.sigmoid = nn.Sigmoid()
+out = self.sigmoid(out)
+```
+
+That’s fine for **binary segmentation**, but for **multi-class segmentation**, you should **remove the sigmoid** and instead apply **softmax** during training (inside the loss).
+
+#### Why?
+
+* `Sigmoid` treats every channel as an *independent* binary label — meaning pixels can belong to multiple classes simultaneously.
+* But in your hip MRI dataset, each pixel belongs to **exactly one** of the 6 segments → mutually exclusive classes.
+
+✅ Therefore, you should **remove the final sigmoid**:
+
+```python
+# REMOVE:
+self.sigmoid = nn.Sigmoid()
+
+# And in forward:
+# REMOVE this line:
+# out = self.sigmoid(out)
+return out
+```
+
+Your Dice loss already handles the softmax correctly.
+
+---
+
+### 🔍 Root cause 2: Mask encoding mismatch
+
+You’re one-hot encoding the masks (`[B, C, H, W]`) — good 👍 —
+but check that your model outputs **the same shape** `[B, C, H, W]`.
+
+If the masks come out as `[B, H, W, C]`, you must permute them:
+
+```python
+self.masks = torch.from_numpy(load_data_2D(...)).permute(0, 3, 1, 2)
+```
+
+Otherwise, your Dice loss compares mismatched axes.
+
+✅ Verify by printing once:
+
+```python
+print("Model output shape:", outputs.shape)
+print("Mask shape:", masks.shape)
+```
+
+They should be **identical**.
+
+---
+
+### 🔍 Root cause 3: Dice loss normalization
+
+You’re using:
+
+```python
+predictions = F.softmax(predictions, dim=1)
+```
+
+Good — but you might want to clip to `[0, 1]` to stabilize training:
+
+```python
+predictions = torch.clamp(F.softmax(predictions, dim=1), 1e-7, 1 - 1e-7)
+```
+
+---
+
+### 🔍 Root cause 4: Poor accuracy in visualization
+
+In your visualization, you have:
+
+```python
+accuracy = np.mean(pred_mask == true_mask.numpy())
+```
+
+But `true_mask` is still **one-hot encoded**, so this comparison is invalid.
+
+✅ Fix:
+
+```python
+true_mask_np = torch.argmax(true_mask, dim=0).numpy()
+accuracy = np.mean(pred_mask == true_mask_np)
+```
+
+---
+
+## 🧠 Additional Recommendations
+
+### 1. Use `CrossEntropyLoss + DiceLoss` combined
+
+This often improves multi-class segmentation stability:
+
+```python
+criterion = lambda pred, target: 0.5 * F.cross_entropy(pred, torch.argmax(target, dim=1)) + 0.5 * DiceLoss()(pred, target)
+```
+
+---
+
+### 2. Track per-class Dice scores (for debugging)
+
+To see if only one class is being learned (like “body outline”):
+
+```python
+dice_per_class = (2 * intersection + smooth) / (pred.sum(dim=2) + target.sum(dim=2) + smooth)
+print("Per-class dice:", dice_per_class.mean(0))
+```
+
+---
+
+### ✅ Summary of Fixes
+
+| Problem                      | Fix                                                               |
+| ---------------------------- | ----------------------------------------------------------------- |
+| GPU not utilized             | Ensure `images.float().to(device)` and `masks.float().to(device)` |
+| Wrong activation             | Remove `Sigmoid` from final U-Net layer                           |
+| Wrong mask shape             | Use `.permute(0, 3, 1, 2)` after loading masks                    |
+| Visualization accuracy wrong | Compare with `argmax(true_mask)`                                  |
+| Training stability           | Consider mixing CrossEntropy + Dice loss                          |
+
+---
+
+Would you like me to rewrite your `SimpleUNet` and training loop with all these fixes applied (clean, ready-to-run)? It’ll make it much easier to debug GPU usage and training stability.
+===================================================================================================
+Next, I needed to save my models to test and demonstrate later.
+Prompt:
+How can I save my models to test and use later?
+---------------------------------------------------------------------------------------------------
+Response:
+Excellent question 👍 — saving and reusing trained models is essential for testing, comparison, or deployment.
+
+Here’s a clear guide on how to **save and load your PyTorch models** properly 👇
+
+---
+
+## 🧠 1️⃣ Save the model after training
+
+At the end of your training function (e.g. `train()`), you can add:
+
+```python
+# Save full model state
+torch.save(model.state_dict(), "unet_hip_mri.pth")
+print("✅ Model saved as unet_hip_mri.pth")
+```
+
+💡 `state_dict()` stores only the learned weights (not the entire model object), which is the recommended, lightweight way.
+
+---
+
+## 🧠 2️⃣ Load the model later for testing or inference
+
+When you want to reuse the model:
+
+```python
+from modules import SimpleUNet
+import torch
+
+# Recreate the same model architecture
+model = SimpleUNet(in_channels=1, out_channels=6, dropout_p=0.2)
+
+# Load weights
+model.load_state_dict(torch.load("unet_hip_mri.pth", map_location='cuda' if torch.cuda.is_available() else 'cpu'))
+
+model.eval()  # Important for inference
+print("✅ Model loaded and ready for testing")
+```
+
+This will restore your model exactly as it was when saved.
+
+---
+
+## 🧪 3️⃣ Test or visualize predictions
+
+After loading:
+
+```python
+show_epoch_predictions(model, test_dataset, epoch="Loaded Model", n=3)
+```
+
+Or evaluate performance:
+
+```python
+model.eval()
+with torch.no_grad():
+    for images, masks in test_loader:
+        images, masks = images.to(device), masks.to(device)
+        outputs = model(images)
+        # compute Dice or accuracy here
+```
+
+---
+
+## ⚙️ 4️⃣ Optional: save checkpoints (for long training)
+
+If you want to **resume training later**, save everything you need:
+
+```python
+torch.save({
+    'epoch': epoch,
+    'model_state_dict': model.state_dict(),
+    'optimizer_state_dict': optimizer.state_dict(),
+    'loss': avg_loss,
+}, "checkpoint_epoch_50.pth")
+```
+
+Then to resume:
+
+```python
+checkpoint = torch.load("checkpoint_epoch_50.pth", map_location=device)
+model.load_state_dict(checkpoint['model_state_dict'])
+optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
+start_epoch = checkpoint['epoch']
+loss = checkpoint['loss']
+```
+
+---
+
+## 🧩 Summary
+
+| Purpose                  | Code                                             | Notes                      |
+| ------------------------ | ------------------------------------------------ | -------------------------- |
+| Save model weights       | `torch.save(model.state_dict(), "model.pth")`    | Best practice              |
+| Load model weights       | `model.load_state_dict(torch.load("model.pth"))` | Use same architecture      |
+| Save training checkpoint | Save dict with model + optimizer                 | For resuming training      |
+| Load checkpoint          | Load both model and optimizer states             | Resume training seamlessly |
+
+---
+
+Would you like me to show you exactly where to insert the save/load logic in your current `train()` and testing code so it’s automatic?
+===================================================================================================
+Prompt:
+Write an evaluation function, that loads the model and evaluates the dice score for each of the 6 segment types
+---------------------------------------------------------------------------------------------------
+Response:
+Perfect 👏 — that’s a great next step.
+You already have a **multi-class Dice loss**, so we can reuse the same logic to compute a **per-class Dice score** for evaluation.
+
+Here’s a clean, standalone function you can add (e.g. below your training code):
+
+---
+
+### 🧠 Evaluate Dice Score per Class
+
+```python
+def evaluate_model(model_path, dataset, num_classes=6):
+    """
+    Loads a saved model and evaluates Dice scores for each class on the given dataset.
+
+    Args:
+        model_path (str): Path to the saved model .pth file
+        dataset (torch.utils.data.Dataset): Dataset to evaluate (e.g., test set)
+        num_classes (int): Number of segmentation classes (default 6)
+    """
+    import torch
+    import torch.nn.functional as F
+    from tqdm import tqdm
+    import numpy as np
+
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    print(f"🧩 Using device: {device}")
+
+    # --- Load model ---
+    model = modules.SimpleUNet(in_channels=1, out_channels=num_classes, dropout_p=0.2)
+    model.load_state_dict(torch.load(model_path, map_location=device))
+    model.to(device)
+    model.eval()
+
+    # --- Initialize Dice tracking ---
+    dice_scores = np.zeros(num_classes)
+    eps = 1e-6  # avoid divide-by-zero
+
+    # --- Iterate through dataset ---
+    loader = DataLoader(dataset, batch_size=1, shuffle=False)
+
+    print("🔍 Evaluating model on dataset...")
+    with torch.no_grad():
+        for images, masks in tqdm(loader):
+            images, masks = images.to(device), masks.to(device)
+
+            preds = model(images)  # [B, C, H, W]
+            preds = F.softmax(preds, dim=1)
+            
+            # Compute Dice per class
+            preds_flat = preds.view(preds.shape[0], preds.shape[1], -1)
+            masks_flat = masks.view(masks.shape[0], masks.shape[1], -1)
+
+            intersection = (preds_flat * masks_flat).sum(dim=2)
+            union = preds_flat.sum(dim=2) + masks_flat.sum(dim=2)
+
+            dice = (2.0 * intersection + eps) / (union + eps)
+            dice_scores += dice.mean(dim=0).cpu().numpy()  # average across batch
+
+    # Average across dataset
+    dice_scores /= len(loader)
+
+    # --- Report results ---
+    segment_labels = ['Empty', 'Body Outline', 'Bone', 'Bladder', 'Rectum', 'Prostate'][:num_classes]
+    print("\n📊 Dice Scores per Class:")
+    for label, score in zip(segment_labels, dice_scores):
+        print(f"  {label:<12}: {score:.4f}")
+
+    print(f"\n🎯 Mean Dice Score: {dice_scores.mean():.4f}")
+    return dice_scores
+```
+
+---
+
+### ✅ Example usage
+
+After training and saving:
+
+```python
+torch.save(model.state_dict(), "unet_hip_mri.pth")
+```
+
+You can run:
+
+```python
+dice_scores = evaluate_model("unet_hip_mri.pth", test_dataset, num_classes=6)
+```
+
+---
+
+### 🔍 What this does
+
+* Loads your trained model weights.
+* Runs inference over the entire dataset.
+* Computes **per-class Dice scores** between the **softmax predictions** and **one-hot encoded masks**.
+* Prints and returns a breakdown like:
+
+  ```
+  📊 Dice Scores per Class:
+    Empty       : 0.9821
+    Body Outline: 0.8745
+    Bone        : 0.7234
+    Bladder     : 0.6152
+    Rectum      : 0.4923
+    Prostate    : 0.4389
+
+  🎯 Mean Dice Score: 0.6877
+  ```
+
+---
+
+Would you like me to modify this to also **visualize the prediction quality** per class (like overlaying predicted vs. true masks)?
+===================================================================================================
+Prompt:
+A source has this transforms function:
+
+# Transforms for color demo with normalization to zero mean and unit std
+transform = transforms.Compose([
+    transforms.Resize((64, 64)),
+    transforms.ToTensor(),  # This converts to 0-1 range automatically for RGB
+    transforms.Normalize(
+        mean=[0.485, 0.456, 0.406],  # ImageNet RGB means
+        std=[0.229, 0.224, 0.225]    # ImageNet RGB standard deviations
+    )
+])
+
+This uses the mean and std dev of its data set. How would I determine my dataset's mean and std dev?
+---------------------------------------------------------------------------------------------------
+Response:
+Excellent question 👍 — and one that really matters for MRI or medical images, where normalization is often critical.
+
+The `mean` and `std` values used in `transforms.Normalize()` are dataset-specific statistics — the ImageNet ones you saw are only correct for RGB photos, **not** for grayscale MRI data.
+
+Here’s exactly how you can compute them for your dataset 👇
+
+---
+
+### 🧮 Option 1: Compute Mean and Std for a Dataset of Images
+
+If your dataset is a list of image file paths or a `torch.utils.data.Dataset`, you can do:
+
+```python
+import torch
+from torch.utils.data import DataLoader
+from torchvision import transforms
+from tqdm import tqdm
+
+def compute_mean_std(dataset):
+    """
+    Compute mean and std for a dataset of images (grayscale or RGB).
+    Works with datasets that return images as PIL or tensors.
+    """
+    loader = DataLoader(dataset, batch_size=16, num_workers=2, shuffle=False)
+
+    mean = 0.0
+    std = 0.0
+    nb_samples = 0
+
+    for images, _ in tqdm(loader):
+        # images shape: [B, C, H, W]
+        batch_samples = images.size(0)
+        images = images.view(batch_samples, images.size(1), -1)  # flatten each image
+
+        mean += images.mean(2).sum(0)
+        std += images.std(2).sum(0)
+        nb_samples += batch_samples
+
+    mean /= nb_samples
+    std /= nb_samples
+
+    return mean, std
+```
+
+Then run:
+
+```python
+mean, std = compute_mean_std(train_dataset)
+print("Dataset mean:", mean)
+print("Dataset std:", std)
+```
+
+Output example (for grayscale MRI):
+
+```
+Dataset mean: tensor([0.4821])
+Dataset std: tensor([0.2234])
+```
+
+---
+
+### 🧠 Option 2: If your dataset is a 3D or 4D numpy array
+
+If you already have everything loaded into memory (e.g., your MRI data arrays), you can compute it directly with NumPy:
+
+```python
+import numpy as np
+
+def compute_mean_std_numpy(images):
+    """
+    images: numpy array [N, H, W] or [N, H, W, C]
+    """
+    mean = np.mean(images)
+    std = np.std(images)
+    return mean, std
+
+mean, std = compute_mean_std_numpy(all_images_array)
+print("Mean:", mean, "Std:", std)
+```
+
+---
+
+### 🩻 In your case (Hip MRI)
+
+Since your data are likely **grayscale MRI slices**, you’ll usually end up with something like:
+
+```python
+transforms.Normalize(mean=[0.5], std=[0.25])
+```
+
+But computing it from your dataset (as above) is always the best practice.
+
+---
+
+Would you like me to show how to **apply this computed mean/std automatically** inside your custom `Dataset` class (so it normalizes each image on the fly)?
+===================================================================================================
+Prompt:
+Is there any way I can modify  train_loader = DataLoader(train_dataset, batch_size=32, shuffle=True) to perform a transformation to augment the data
+---------------------------------------------------------------------------------------------------
+Response:
+Excellent — yes! 🎯
+You **can absolutely** apply transformations (including data augmentation) to your training data — but you don’t do it *inside* the `DataLoader`.
+Instead, you do it inside the **dataset** that the `DataLoader` wraps.
+
+Let’s break this down 👇
+
+---
+
+### 💡 Key Idea
+
+The `DataLoader` just handles batching, shuffling, and parallel loading.
+The **`Dataset`** is responsible for:
+
+* loading the actual image/mask pairs
+* applying transformations (augmentation, normalization, resizing, etc.)
+
+So you apply your augmentations in your dataset class like this:
+
+---
+
+### 🧱 Example: Add Augmentations to Your Custom Dataset
+
+Let’s say your dataset class looks like this:
+
+```python
+from torch.utils.data import Dataset
+from torchvision import transforms
+import torch
+
+class HipMRIDataset(Dataset):
+    def __init__(self, image_paths, mask_paths, augment=False):
+        self.image_paths = image_paths
+        self.mask_paths = mask_paths
+        self.augment = augment
+
+        # Base transforms (convert to tensor)
+        self.base_transform = transforms.ToTensor()
+
+        # Optional augmentations
+        if augment:
+            self.transform = transforms.Compose([
+                transforms.RandomHorizontalFlip(),
+                transforms.RandomRotation(15),
+                transforms.RandomResizedCrop(size=(256, 128), scale=(0.9, 1.1)),
+            ])
+        else:
+            self.transform = transforms.Compose([
+                transforms.Resize((256, 128))
+            ])
+
+    def __len__(self):
+        return len(self.image_paths)
+
+    def __getitem__(self, idx):
+        image = load_image(self.image_paths[idx])  # however you load your images
+        mask = load_mask(self.mask_paths[idx])
+
+        # Apply transforms (must apply same geometric ones to both image & mask!)
+        if self.augment:
+            # Example using torchvision functional transforms for consistent mask handling
+            import torchvision.transforms.functional as F
+            angle = transforms.RandomRotation.get_params([-15, 15])
+            image = F.rotate(image, angle)
+            mask = F.rotate(mask, angle)
+
+            if torch.rand(1) < 0.5:
+                image = F.hflip(image)
+                mask = F.hflip(mask)
+
+        image = self.base_transform(image)
+        mask = torch.from_numpy(mask).long()
+
+        return image, mask
+```
+
+Then you’d create your loaders like this:
+
+```python
+train_dataset = HipMRIDataset(train_images, train_masks, augment=True)
+test_dataset = HipMRIDataset(test_images, test_masks, augment=False)
+
+train_loader = DataLoader(train_dataset, batch_size=32, shuffle=True)
+test_loader = DataLoader(test_dataset, batch_size=32, shuffle=False)
+```
+
+---
+
+### 🧠 Why augment in the Dataset and not the DataLoader?
+
+Because:
+
+* Each sample is independently augmented when it’s **loaded**
+* The `DataLoader` can use multiple workers (`num_workers > 0`) to augment samples in parallel
+* Augmentation integrates naturally into your training loop with no changes to the rest of your code
+
+---
+
+### 🪄 Bonus: Advanced Augmentation
+
+If you want richer medical augmentations, consider using:
+
+* **Albumentations** → powerful and fast for image/mask pairs
+* **MONAI.transforms** → medical imaging–specific augmentations
+
+Would you like me to show you an example using **Albumentations** for your MRI segmentation dataset (with proper mask-safe transformations)?
+===================================================================================================
+Prompt:
+This is my current data loader
+
+class DataSegmenter2D(Dataset):
+    """TODO."""
+
+    def __init__(self, image_path, mask_path, subset_size=None, start_index=0):
+        """
+        Initialize the dataset, or a subset of the dataset, from image and mask path patterns.
+        
+        Args:
+            image_path (str): Glob path to image files, e.g. 'Data/.../train/*.nii.gz'
+            mask_path (str): Glob path to mask files, e.g. 'Data/.../seg_train/*.nii.gz'
+            subset_size (int or None): If set, limits how many samples are loaded.
+            start_index (int): The starting index of the images to load. Images before this index are not loaded.
+        """
+
+        self.image_paths = sorted(glob(image_path))
+        self.mask_paths = sorted(glob(mask_path))
+ 
+
+        if (len(self.image_paths) != len(self.mask_paths)):
+            print(f"Warning. The number of images ({len(self.image_paths)}) does not equal the number of masks ({len(self.mask_paths)})")
+
+        self.dataset_size = min(len(self.image_paths), len(self.mask_paths))
+
+        # Remove elements before the starting index
+        if (self.dataset_size <= start_index):
+            print(f"Warning: start index ({start_index}) >= the size of the data ({self.dataset_size}). No data will be stored.")
+        self.image_paths = self.image_paths[start_index:]
+        self.mask_paths = self.mask_paths[start_index:]
+
+        # Update the size after removing elements
+        self.dataset_size = min(len(self.image_paths), len(self.mask_paths))
+        print(f"There are {self.dataset_size} samples beyond the start index")
+
+        # Use subset if specified
+        if subset_size is not None and subset_size < self.dataset_size:
+            # If we're using a subset, we reduce the number of images.
+            
+            self.image_paths = self.image_paths[:subset_size]
+            self.mask_paths = self.mask_paths[:subset_size]
+            
+            # Print first to use the old size.
+            print(f"Using subset of {subset_size} samples (out of {self.dataset_size} total)")
+            self.dataset_size = min(len(self.image_paths), len(self.mask_paths))
+        else:
+            print(f"Using all {self.dataset_size} samples")
+
+        # Optional augmentations
+       
+        
+        # Loads the subset into memory as pytorch tensors
+        self.images = torch.from_numpy(load_data_2D(self.image_paths, normImage=True))
+        self.masks = torch.from_numpy(load_data_2D(self.mask_paths, categorical=True, num_classes=6))
+
+        # self.masks is currently in the form [B, H, W, C] but pytorch expects [B, C, H, W]
+        self.masks = torch.permute(self.masks, (0, 3, 1, 2))
+
+        print("Images shape: ", self.images.shape)
+        print("Masks shape: ", self.masks.shape)
+        
+
+    def __len__(self):
+        return self.dataset_size
+    
+    def __getitem__(self, idx):
+        # Get image and mask
+        image, mask = self.images[idx], self.masks[idx]
+        
+        # Add channel dimension if missing
+        if image.ndim == 2:
+            image = image.unsqueeze(0)  # -> (1, H, W)
+
+        # The masks are one-hot encoded, so should be the right shape.
+        
+        return image, mask
+
+Apply your changes
+---------------------------------------------------------------------------------------------------
+Response:
+Perfect — your `DataSegmenter2D` loader is clean and well-structured 👏
+
+To **add data augmentation**, we’ll integrate a `transform` argument so you can pass in augmentation logic (using `torchvision.transforms`, or better, `albumentations` for segmentation masks).
+
+Below, I’ll modify your code to support **optional augmentations** (while keeping your current design intact).
+
+---
+
+## ✅ Updated `DataSegmenter2D` (with augmentations)
+
+```python
+import torch
+from torch.utils.data import Dataset
+from glob import glob
+import torchvision.transforms.functional as F
+import random
+
+class DataSegmenter2D(Dataset):
+    """2D Medical Image + Mask dataset loader with optional augmentations."""
+
+    def __init__(self, image_path, mask_path, subset_size=None, start_index=0, augment=False):
+        """
+        Initialize the dataset or subset, with optional augmentations.
+
+        Args:
+            image_path (str): Glob path to image files, e.g. 'Data/.../train/*.nii.gz'
+            mask_path (str): Glob path to mask files, e.g. 'Data/.../seg_train/*.nii.gz'
+            subset_size (int or None): If set, limits how many samples are loaded.
+            start_index (int): Index to start loading from.
+            augment (bool): Whether to apply random augmentations (default: False)
+        """
+        self.image_paths = sorted(glob(image_path))
+        self.mask_paths = sorted(glob(mask_path))
+        self.augment = augment
+
+        if len(self.image_paths) != len(self.mask_paths):
+            print(f"⚠️ Warning: {len(self.image_paths)} images vs {len(self.mask_paths)} masks")
+
+        # Slice dataset
+        self.dataset_size = min(len(self.image_paths), len(self.mask_paths))
+        self.image_paths = self.image_paths[start_index:]
+        self.mask_paths = self.mask_paths[start_index:]
+        self.dataset_size = min(len(self.image_paths), len(self.mask_paths))
+
+        print(f"There are {self.dataset_size} samples beyond the start index")
+
+        # Subset handling
+        if subset_size is not None and subset_size < self.dataset_size:
+            print(f"Using subset of {subset_size} samples (out of {self.dataset_size})")
+            self.image_paths = self.image_paths[:subset_size]
+            self.mask_paths = self.mask_paths[:subset_size]
+            self.dataset_size = subset_size
+        else:
+            print(f"Using all {self.dataset_size} samples")
+
+        # Load all data into memory
+        self.images = torch.from_numpy(load_data_2D(self.image_paths, normImage=True))
+        self.masks = torch.from_numpy(load_data_2D(self.mask_paths, categorical=True, num_classes=6))
+
+        # Permute masks from [B, H, W, C] → [B, C, H, W]
+        self.masks = torch.permute(self.masks, (0, 3, 1, 2))
+
+        print("Images shape:", self.images.shape)
+        print("Masks shape:", self.masks.shape)
+
+    def __len__(self):
+        return self.dataset_size
+
+    def __getitem__(self, idx):
+        image = self.images[idx]
+        mask = self.masks[idx]
+
+        # Add missing channel dim for grayscale
+        if image.ndim == 2:
+            image = image.unsqueeze(0)  # -> [1, H, W]
+
+        # Perform augmentations (same geometric changes to image & mask)
+        if self.augment:
+            # Random horizontal flip
+            if random.random() > 0.5:
+                image = F.hflip(image)
+                mask = F.hflip(mask)
+
+            # Random vertical flip
+            if random.random() > 0.5:
+                image = F.vflip(image)
+                mask = F.vflip(mask)
+
+            # Random rotation (90° increments for safe mask rotation)
+            k = random.randint(0, 3)
+            if k:
+                image = torch.rot90(image, k, [1, 2])
+                mask = torch.rot90(mask, k, [1, 2])
+
+        return image, mask
+```
+
+---
+
+## ✅ How to Use
+
+```python
+train_dataset = DataSegmenter2D(
+    train_img_path,
+    train_mask_path,
+    subset_size=100,
+    augment=True  # Enable random flips & rotations
+)
+
+val_dataset = DataSegmenter2D(
+    val_img_path,
+    val_mask_path,
+    augment=False
+)
+
+train_loader = DataLoader(train_dataset, batch_size=8, shuffle=True, num_workers=4)
+val_loader = DataLoader(val_dataset, batch_size=8, shuffle=False)
+```
+
+---
+
+## 🧠 Notes
+
+* Augmentations are **geometric only**, which keeps masks valid.
+  You can safely add brightness/contrast changes to `image` only if you wish.
+* You could swap the manual augmentations for **Albumentations**, which supports:
+
+  * random elastic deformations
+  * brightness/contrast
+  * Gaussian noise
+  * affine transformations
+    …and handles masks automatically.
+
+Would you like me to show you the **Albumentations version** of this loader?
+It’s typically much more flexible and faster for medical imaging.
+===================================================================================================
+Prompt:
+Use torchvision transforms
+---------------------------------------------------------------------------------------------------
+Response:
+Excellent choice 👍 — `torchvision.transforms` gives you a clean, native way to apply augmentations — though you need to be careful with segmentation masks (since transforms like color jitter or normalization should **only** apply to images, not masks).
+
+Here’s a **fully updated** version of your `DataSegmenter2D` class using **torchvision transforms** for data augmentation while keeping everything else the same.
+
+---
+
+## ✅ Updated `DataSegmenter2D` with torchvision transforms
+
+```python
+import torch
+from torch.utils.data import Dataset
+from glob import glob
+import torchvision.transforms as T
+import torchvision.transforms.functional as F
+import random
+
+class DataSegmenter2D(Dataset):
+    """2D Medical Image + Mask dataset loader with optional torchvision augmentations."""
+
+    def __init__(self, image_path, mask_path, subset_size=None, start_index=0, augment=False):
+        """
+        Initialize dataset from paths, with optional torchvision augmentations.
+
+        Args:
+            image_path (str): Glob path to image files.
+            mask_path (str): Glob path to mask files.
+            subset_size (int or None): Optional limit on dataset size.
+            start_index (int): Index to start loading from.
+            augment (bool): If True, apply random torchvision transforms.
+        """
+        self.image_paths = sorted(glob(image_path))
+        self.mask_paths = sorted(glob(mask_path))
+        self.augment = augment
+
+        if len(self.image_paths) != len(self.mask_paths):
+            print(f"⚠️ Warning: {len(self.image_paths)} images vs {len(self.mask_paths)} masks")
+
+        # Slice dataset by start index
+        self.image_paths = self.image_paths[start_index:]
+        self.mask_paths = self.mask_paths[start_index:]
+        self.dataset_size = min(len(self.image_paths), len(self.mask_paths))
+        print(f"There are {self.dataset_size} samples beyond the start index")
+
+        # Limit to subset if requested
+        if subset_size is not None and subset_size < self.dataset_size:
+            print(f"Using subset of {subset_size} samples (out of {self.dataset_size})")
+            self.image_paths = self.image_paths[:subset_size]
+            self.mask_paths = self.mask_paths[:subset_size]
+            self.dataset_size = subset_size
+        else:
+            print(f"Using all {self.dataset_size} samples")
+
+        # Load tensors
+        self.images = torch.from_numpy(load_data_2D(self.image_paths, normImage=True))
+        self.masks = torch.from_numpy(load_data_2D(self.mask_paths, categorical=True, num_classes=6))
+
+        # Convert masks from [B, H, W, C] → [B, C, H, W]
+        self.masks = torch.permute(self.masks, (0, 3, 1, 2))
+
+        print("Images shape:", self.images.shape)
+        print("Masks shape:", self.masks.shape)
+
+        # Define torchvision augmentations for images only
+        self.image_only_transforms = T.Compose([
+            T.RandomAdjustSharpness(0.5, p=0.3),
+            T.ColorJitter(brightness=0.1, contrast=0.1),
+        ])
+
+        # Define paired geometric transforms (applied to both image + mask)
+        self.geometric_transforms = [
+            self.random_horizontal_flip,
+            self.random_vertical_flip,
+            self.random_rotation,
+        ]
+
+    def __len__(self):
+        return self.dataset_size
+
+    def __getitem__(self, idx):
+        image = self.images[idx]
+        mask = self.masks[idx]
+
+        # Ensure shape [1, H, W]
+        if image.ndim == 2:
+            image = image.unsqueeze(0)
+
+        if self.augment:
+            # Apply geometric transforms (paired)
+            for transform in self.geometric_transforms:
+                image, mask = transform(image, mask)
+
+            # Apply image-only transforms (color, brightness, etc.)
+            # Only valid for RGB images — skip for grayscale
+            if image.shape[0] == 3:
+                image = self.image_only_transforms(image)
+
+        return image, mask
+
+    # ----- Helper geometric transforms -----
+    def random_horizontal_flip(self, image, mask, p=0.5):
+        if random.random() < p:
+            image = F.hflip(image)
+            mask = F.hflip(mask)
+        return image, mask
+
+    def random_vertical_flip(self, image, mask, p=0.5):
+        if random.random() < p:
+            image = F.vflip(image)
+            mask = F.vflip(mask)
+        return image, mask
+
+    def random_rotation(self, image, mask, degrees=(-15, 15)):
+        if random.random() < 0.5:
+            angle = random.uniform(*degrees)
+            image = F.rotate(image, angle)
+            mask = F.rotate(mask, angle, interpolation=T.InterpolationMode.NEAREST)
+        return image, mask
+```
+
+---
+
+## ✅ Example Usage
+
+```python
+from torch.utils.data import DataLoader
+
+train_dataset = DataSegmenter2D(
+    image_path="Data/train/*.nii.gz",
+    mask_path="Data/mask_train/*.nii.gz",
+    subset_size=100,
+    augment=True  # 🔥 enable torchvision augmentations
+)
+
+val_dataset = DataSegmenter2D(
+    image_path="Data/val/*.nii.gz",
+    mask_path="Data/mask_val/*.nii.gz",
+    augment=False
+)
+
+train_loader = DataLoader(train_dataset, batch_size=8, shuffle=True)
+val_loader = DataLoader(val_dataset, batch_size=8, shuffle=False)
+```
+
+---
+
+## 🧠 Key Notes
+
+* **Image-only transforms** like `ColorJitter` or `AdjustSharpness` are applied only to the **images** (not masks).
+* **Geometric transforms** like flips and rotations apply to **both**.
+* If your MRI data is grayscale (1-channel), `ColorJitter` will be skipped automatically.
+* For medical datasets, you can add more spatial transforms like `RandomAffine`, `RandomResizedCrop`, etc., as long as you apply them equally to the mask.
+
+---
+
+Would you like me to add **intensity augmentations** (e.g. random Gaussian noise, brightness shifts, gamma corrections) tuned for **MRI data** next?
+They often help generalization much more than color-based transforms.
+===================================================================================================
+Prompt:
+Put 
+
+        # Optional augmentations
+        if augment:
+            self.transforms = transforms.Compose([
+                transforms.RandomHorizontalFlip(),
+                transforms.RandomRotation(15),
+                transforms.RandomResizedCrop(size=(256, 128), scale=(0.9, 1.1)),
+            ])
+        else:
+            self.transforms = transforms.Compose([
+                transforms.Resize((256, 128))
+            ])
+
+into the the getitem to apply the transformations
+---------------------------------------------------------------------------------------------------
+Response:
+Perfect ✅ — you’re on the right track.
+However, since **segmentations require applying the exact same spatial transform** to both the image and the mask, we can’t use `transforms.Compose` directly (because torchvision transforms don’t automatically apply to both).
+Instead, we’ll **manually apply the same random params** to both using the functional API (`torchvision.transforms.functional`).
+
+Here’s your updated `DataSegmenter2D` with your requested transforms integrated properly inside `__getitem__`:
+
+---
+
+### ✅ Updated `DataSegmenter2D` (transform applied in `__getitem__`)
+
+```python
+import torch
+from torch.utils.data import Dataset
+from glob import glob
+import torchvision.transforms as transforms
+import torchvision.transforms.functional as F
+import random
+
+class DataSegmenter2D(Dataset):
+    """2D Medical Image + Mask dataset loader with paired augmentations."""
+
+    def __init__(self, image_path, mask_path, subset_size=None, start_index=0, augment=False):
+        self.image_paths = sorted(glob(image_path))
+        self.mask_paths = sorted(glob(mask_path))
+        self.augment = augment
+
+        if len(self.image_paths) != len(self.mask_paths):
+            print(f"⚠️ Warning: {len(self.image_paths)} images vs {len(self.mask_paths)} masks")
+
+        # Slice by start index
+        self.image_paths = self.image_paths[start_index:]
+        self.mask_paths = self.mask_paths[start_index:]
+        self.dataset_size = min(len(self.image_paths), len(self.mask_paths))
+        print(f"There are {self.dataset_size} samples beyond the start index")
+
+        # Subset if requested
+        if subset_size is not None and subset_size < self.dataset_size:
+            print(f"Using subset of {subset_size} samples (out of {self.dataset_size})")
+            self.image_paths = self.image_paths[:subset_size]
+            self.mask_paths = self.mask_paths[:subset_size]
+            self.dataset_size = subset_size
+        else:
+            print(f"Using all {self.dataset_size} samples")
+
+        # Load tensors
+        self.images = torch.from_numpy(load_data_2D(self.image_paths, normImage=True))
+        self.masks = torch.from_numpy(load_data_2D(self.mask_paths, categorical=True, num_classes=6))
+
+        # Convert masks [B, H, W, C] → [B, C, H, W]
+        self.masks = torch.permute(self.masks, (0, 3, 1, 2))
+
+        print("Images shape:", self.images.shape)
+        print("Masks shape:", self.masks.shape)
+
+        # Define resize transform for evaluation mode
+        self.resize = transforms.Resize((256, 128))
+
+    def __len__(self):
+        return self.dataset_size
+
+    def __getitem__(self, idx):
+        image = self.images[idx]
+        mask = self.masks[idx]
+
+        if image.ndim == 2:
+            image = image.unsqueeze(0)  # (1, H, W)
+
+        # Convert to float
+        image = image.float()
+        mask = mask.float()
+
+        # Apply augmentations
+        if self.augment:
+            # Random horizontal flip
+            if random.random() < 0.5:
+                image = F.hflip(image)
+                mask = F.hflip(mask)
+
+            # Random rotation between -15 and +15 degrees
+            angle = random.uniform(-15, 15)
+            image = F.rotate(image, angle)
+            mask = F.rotate(mask, angle, interpolation=transforms.InterpolationMode.NEAREST)
+
+            # Random resized crop
+            i, j, h, w = transforms.RandomResizedCrop.get_params(
+                image, scale=(0.9, 1.1), ratio=(1.0, 1.0)
+            )
+            image = F.resized_crop(image, i, j, h, w, size=(256, 128))
+            mask = F.resized_crop(mask, i, j, h, w, size=(256, 128), interpolation=transforms.InterpolationMode.NEAREST)
+
+        else:
+            # Just resize (no augmentation)
+            image = self.resize(image)
+            mask = self.resize(mask)
+
+        return image, mask
+```
+
+---
+
+### ✅ Explanation
+
+* We **moved the transform logic into `__getitem__`** exactly as you wanted.
+* Used **torchvision functional transforms (`F`)** so we can apply the *same random parameters* to both image and mask.
+* The interpolation for masks is set to `NEAREST`, so class labels aren’t blurred.
+* For the non-augmented path, it just resizes cleanly to `(256, 128)`.
+
+---
+
+### 🧠 Example Usage
+
+```python
+train_dataset = DataSegmenter2D(
+    "Data/train/images/*.nii.gz",
+    "Data/train/masks/*.nii.gz",
+    augment=True
+)
+
+test_dataset = DataSegmenter2D(
+    "Data/test/images/*.nii.gz",
+    "Data/test/masks/*.nii.gz",
+    augment=False
+)
+
+train_loader = DataLoader(train_dataset, batch_size=16, shuffle=True)
+```
+
+---
+
+Would you like me to extend this with **intensity-based augmentations** (brightness jitter, random Gaussian noise, etc.) tuned for MRI data as well?
+They often give better improvements than geometric transforms alone.
+===================================================================================================
+Prompt:
+I changed my DataSegmenter to be
+
+class DataSegmenter2D(Dataset):
+    """TODO."""
+
+    def __init__(self, image_path, mask_path, subset_size=None, start_index=0, augment=False):
+        """
+        Initialize the dataset, or a subset of the dataset, from image and mask path patterns.
+        
+        Args:
+            image_path (str): Glob path to image files, e.g. 'Data/.../train/*.nii.gz'
+            mask_path (str): Glob path to mask files, e.g. 'Data/.../seg_train/*.nii.gz'
+            subset_size (int or None): If set, limits how many samples are loaded.
+            start_index (int): The starting index of the images to load. Images before this index are not loaded.
+        """
+
+        self.image_paths = sorted(glob(image_path))
+        self.mask_paths = sorted(glob(mask_path))
+        self.augment = augment
+
+        if (len(self.image_paths) != len(self.mask_paths)):
+            print(f"Warning. The number of images ({len(self.image_paths)}) does not equal the number of masks ({len(self.mask_paths)})")
+
+        self.dataset_size = min(len(self.image_paths), len(self.mask_paths))
+
+        # Remove elements before the starting index
+        if (self.dataset_size <= start_index):
+            print(f"Warning: start index ({start_index}) >= the size of the data ({self.dataset_size}). No data will be stored.")
+        self.image_paths = self.image_paths[start_index:]
+        self.mask_paths = self.mask_paths[start_index:]
+
+        # Update the size after removing elements
+        self.dataset_size = min(len(self.image_paths), len(self.mask_paths))
+        print(f"There are {self.dataset_size} samples beyond the start index")
+
+        # Use subset if specified
+        if subset_size is not None and subset_size < self.dataset_size:
+            # If we're using a subset, we reduce the number of images.
+            
+            self.image_paths = self.image_paths[:subset_size]
+            self.mask_paths = self.mask_paths[:subset_size]
+            
+            # Print first to use the old size.
+            print(f"Using subset of {subset_size} samples (out of {self.dataset_size} total)")
+            self.dataset_size = min(len(self.image_paths), len(self.mask_paths))
+        else:
+            print(f"Using all {self.dataset_size} samples")
+        
+        # Loads the subset into memory as pytorch tensors
+        self.images = torch.from_numpy(load_data_2D(self.image_paths, normImage=True))
+        self.masks = torch.from_numpy(load_data_2D(self.mask_paths, categorical=True, num_classes=6))
+
+        # self.masks is currently in the form [B, H, W, C] but pytorch expects [B, C, H, W]
+        self.masks = torch.permute(self.masks, (0, 3, 1, 2))
+
+        print("Images shape: ", self.images.shape)
+        print("Masks shape: ", self.masks.shape)
+        
+
+    def __len__(self):
+        return self.dataset_size
+    
+    def __getitem__(self, idx):
+        # Get image and mask
+        image, mask = self.images[idx], self.masks[idx]
+        
+        # Add channel dimension if missing
+        if image.ndim == 2:
+            image = image.unsqueeze(0)  # -> (1, H, W)
+
+        # The masks are one-hot encoded, so should be the right shape.
+
+        # Perform augmentations (same geometric changes to image & mask)
+        if self.augment:
+            # Random horizontal flip
+            if random.random() > 0.5:
+                image = F.hflip(image)
+                mask = F.hflip(mask)
+
+            # Random vertical flip
+            if random.random() > 0.5:
+                image = F.vflip(image)
+                mask = F.vflip(mask)
+
+            # Random rotation (90° increments for safe mask rotation)
+            k = random.randint(0, 3)
+            if k:
+                image = torch.rot90(image, k, [1, 2])
+                mask = torch.rot90(mask, k, [1, 2])
+        
+        return image, mask
+
+But since my data is 256*128, this caused the issue
+RuntimeError: stack expects each tensor to be equal size, but got [1, 256, 128] at entry 0 and [1, 128, 256] at entry 1
+
+Should I just remove the rotation?
+---------------------------------------------------------------------------------------------------
+Response:
+Good question — you need to import from **`torchvision`** and **`torchvision.transforms.functional`**.
+
+Here’s what to include at the top of your file 👇
+
+```python
+import torch
+import random
+from torch.utils.data import Dataset
+from torchvision import transforms
+import torchvision.transforms.functional as F
+from glob import glob
+```
+
+✅ **Explanation**:
+
+* `transforms` — gives you access to the standard augmentation classes (`Resize`, `Compose`, etc.)
+* `torchvision.transforms.functional as F` — gives you the lower-level, *functional* operations like `F.hflip`, `F.vflip`, and `F.rotate`, which you can apply directly to both **image** and **mask** consistently.
+
+So your imports should look like this:
+
+```python
+import torch
+import random
+from torch.utils.data import Dataset
+from torchvision import transforms
+import torchvision.transforms.functional as F
+from glob import glob
+```
+
+Would you like me to show the full updated `DataSegmenter2D` class with the correct imports and small-angle rotation fix integrated?
+===================================================================================================

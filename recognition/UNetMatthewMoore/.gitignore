@@ -1,0 +1,5 @@
+Data/
+/Data/
+__pycache__/
+/models/
+*.pth
