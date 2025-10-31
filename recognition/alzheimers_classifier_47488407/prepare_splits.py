@@ -4,7 +4,7 @@ import argparse
 import json
 import random
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, Iterable, List
 
 try:
     from sklearn.model_selection import train_test_split
@@ -35,19 +35,40 @@ def parse_label_map(spec: str) -> Dict[str, int]:
 
 
 def collect_subjects(root: Path, label_map: Dict[str, int], extension: str) -> List[Dict[str, str]]:
-    """Collect subject entries by scanning the label folders for matching files."""
+    """Collect subject entries and the slice files under each label directory."""
     entries = []
     for label in label_map:
         label_dir = root / label
         if not label_dir.exists():
             raise FileNotFoundError(f"Expected directory {label_dir} for label '{label}'.")
-        for volume_path in sorted(label_dir.glob(f"*{extension}")):
-            subject_id = volume_path.stem
-            relative = volume_path.relative_to(root)
-            entries.append({"id": subject_id, "path": str(relative), "label": label})
+        subjects = _discover_subjects(label_dir)
+        if not subjects:
+            standalone = sorted(label_dir.glob(f"*{extension}"))
+            for img_path in standalone:
+                subject_id = img_path.stem
+                rel_slice = str(img_path.relative_to(root))
+                entries.append({"id": subject_id, "label": label, "slices": [rel_slice]})
+            continue
+        for subject_dir in subjects:
+            slice_files = sorted(
+                path for path in subject_dir.rglob(f"*{extension}") if path.is_file()
+            )
+            if not slice_files:
+                continue
+            slices = [str(path.relative_to(root)) for path in slice_files]
+            subject_id = subject_dir.relative_to(label_dir).as_posix()
+            entries.append({"id": subject_id, "label": label, "slices": slices})
     if not entries:
         raise RuntimeError("No subjects discovered. Check directory structure and extension.")
     return entries
+
+
+def _discover_subjects(label_dir: Path) -> List[Path]:
+    """Return subject directories beneath the label folder."""
+    direct_children = [child for child in label_dir.iterdir() if child.is_dir()]
+    if direct_children:
+        return direct_children
+    return []
 
 
 def stratified_split(entries, val_ratio, test_ratio, seed):
