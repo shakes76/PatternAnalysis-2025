@@ -1,0 +1,17 @@
+# MacOS
+.DS_Store
+
+# Python
+__pycache__
+
+# PyTorch and NumPy binaries
+*.pth
+*.npy
+
+# Options file
+opt.txt
+
+# VSCode
+.vscode
+
+*.png
