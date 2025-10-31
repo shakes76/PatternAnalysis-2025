@@ -1,0 +1,6 @@
+matplotlib==3.10.7
+numpy==2.3.4
+torch==2.9.0
+torchvision==0.24.0
+nibabel==5.3.2
+tqdm==4.67.1
