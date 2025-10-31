@@ -1,0 +1,5 @@
+/ADNI
+.vscode
+*.zip
+__pycache__/
+*.pth
