@@ -1,0 +1,13 @@
+matplotlib
+numpy
+pandas
+requests
+scikit-learn
+timm
+torch
+torchcam
+torchmetrics
+torchvision
+tqdm
+seaborn
+umap-learn
