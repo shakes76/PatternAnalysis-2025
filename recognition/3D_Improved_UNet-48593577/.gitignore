@@ -1,0 +1,20 @@
+# --- DATASETS ---
+/Datasets/
+/data/
+/dataset/
+/Prostate3D_data/
+/*.nii
+/*.nii.gz
+
+# --- LOGS & OUTPUTS ---
+/runs/
+/checkpoints/
+/outputs/
+/__pycache__/
+/*.pt
+/*.pth
+/*.ckpt
+
+# --- SYSTEM FILES ---
+.DS_Store
+Thumbs.db
