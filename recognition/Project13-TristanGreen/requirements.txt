@@ -1,0 +1,10 @@
+transformers==4.57.0
+peft==0.17.1
+evaluate==0.4.6
+datasets==4.1.1
+tqdm==4.67.1
+numpy==2.2.5
+matplotlib==3.10.5
+absl-py==2.3.1
+nltk==3.9.2
+rouge_score==0.1.2
