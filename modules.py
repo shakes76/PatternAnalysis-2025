@@ -55,39 +55,6 @@ class ResidualBlock(nn.Module):
         
         return out
 
-class DiceLoss(nn.Module):
-    """
-    Dice Loss for binary segmentation tasks.
-    Measures overlap between predicted and target segmentation masks.
-    """
-    def __init__(self, smooth=1e-6):
-        super(DiceLoss, self).__init__()
-        self.smooth = smooth
-
-    def forward(self, predictions, targets):
-        """
-        Calculate Dice Loss.
-        
-        Args:
-            predictions: predicted segmentation mask (B, C, H, W)
-            targets: ground truth segmentation mask (B, C, H, W)
-        
-        Returns:
-            Dice loss value (1 - Dice coefficient)
-        """
-        # Flatten predictions and targets
-        predictions = predictions.view(-1)
-        targets = targets.view(-1)
-        
-        # Calculate intersection and union
-        intersection = (predictions * targets).sum()
-        dice_coefficient = (2. * intersection + self.smooth) / (
-            predictions.sum() + targets.sum() + self.smooth
-        )
-        
-        # Return Dice loss (1 - Dice coefficient)
-        return 1 - dice_coefficient
-
 class UNet(nn.Module):
     def __init__(self, in_channels, out_channels):
         super(UNet, self).__init__()
