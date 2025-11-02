@@ -1,16 +1,248 @@
-# Task: Segment the 2D OASIS brain data set with an Improved UNet
+# HipMRI_Study Segmentation with Improved U-Net (Task 3)
 
-#### Marcus Baulch 47445464
+## Author
+
+**Marcus Baulch** (47445464)  
+COMP3710 - Pattern Recognition and Analysis
+The University of Queensland
 
 ## Overview
-This project implements a medical image segmentation pipeline using an improved U-Net architecture to segment brain MRI scans from the OASIS (Open Access Series of Imaging Studies) dataset. The model identifies and delineates brain structures by predicting pixel-wise segmentation masks for 2D brain MRI slices.
+
+This project implements an Improved U-Net for multi-class semantic segmentation of Prostate MRI images. The model segments anatomical structures in 2D MRI slices into 6 distinct classes, achieving robust performance through residual connections, batch normalisation, and a combined loss function.
+
+### Key Features
+
+- **Residual U-Net Architecture**: Enhanced U-Net with ResNet-style skip connections within encoder/decoder blocks
+- **Multi-Class Segmentation**: 6-class semantic segmentation (background + 5 anatomical structures)
+- **Combined Loss Function**: 60% Dice Loss + 40% Cross-Entropy for balanced optimization
+- **Data Augmentation**: Random flips and rotations during training
+- **Comprehensive Evaluation**: Dice coefficient metrics with visualization capabilities
+
+---
 
 ## Dataset and Preprocessing
-This task makes use of the 2D OASIS brain data set. Both the images and masks were resized from 256x256 pizels to 128x128. They also have been converted for Python Image Library format to tensors and DataLoaders.
-The segmentation masks are converted to grayscale. 
-Images use bilinear interpolation for smooth resizing. 
-Masks use nearest-neighbour interpolation to preserve discrete label values, and they are also connverted to binary format.
+
+### Hip MRI Study Dataset
+
+The project uses the HipMRI Study Open Dataset, which contains longitudinal MRI scans with semantic labels for anatomical structures.
+
+**Dataset Structure:**
+```
+HipMRI_Study_open/
+├── keras_slices_data/
+│   ├── keras_slices_train/          # Training images
+│   ├── keras_slices_seg_train/      # Training masks
+│   ├── keras_slices_validate/       # Validation images
+│   ├── keras_slices_seg_validate/   # Validation masks
+│   ├── keras_slices_test/           # Test images
+│   └── keras_slices_seg_test/       # Test masks
+└── semantic_labels_only/            # Original 3D NIfTI files
+```
+
+### Preprocessing Pipeline
+
+1. Image Loading: NIfTI (.nii.gz) files loaded with `nibabel`
+2. Normalization: Images standardized using z-score normalization: `(x - mean) / std`
+3. One-Hot Encoding: Masks converted to 6-channel one-hot format `[B, 6, H, W]`
+4. Data Augmentation (training only):
+   - Random horizontal/vertical flips (50% probability each)
+   - Random rotation of 15 degrees
+   - Geometric transforms applied consistently to image-mask pairs
+
+
+## Model Architecture
+
+### Residual U-Net
+
+The model improves upon standard U-Net with residual blocks and batch normalization:
+
+```
+Input (1 channel, grayscale MRI)
+    
+Encoder Path (with residual blocks):
+    ResBlock(1→64) → MaxPool
+    ResBlock(64→128) → MaxPool
+    ResBlock(128→256) → MaxPool
+    ResBlock(256→512) → MaxPool
+    ResBlock(512→1024) [Bottleneck]
+    
+Decoder Path (with skip connections):
+    UpConv + Concat → ResBlock(1024→512)
+    UpConv + Concat → ResBlock(512→256)
+    UpConv + Concat → ResBlock(256→128)
+    UpConv + Concat → ResBlock(128→64)
+    
+Final Conv(64→6)
+    
+Output (6 channels, class logits)
+```
+
+### Residual Block Details
+
+Each `ResidualBlock` consists of:
+```
+Input
+  ├─→ Conv3x3 → BatchNorm → ReLU → Conv3x3 → BatchNorm → (+)
+  └─→ [1x1 Conv if channels mismatch] ────────────────────→ ReLU → Output
+```
+
+
+## Training
+
+### Configuration
+
+| Parameter | Value |
+|-----------|-------|
+| **Batch Size** | 16 |
+| **Epochs** | 20 |
+| **Learning Rate** | 1e-4 |
+| **Optimiser** | Adam |
+| **Loss Function** | 60% Dice + 40% CrossEntropy |
+| **Device** | CUDA (if available) / CPU |
+
+### Loss Function
+
+The combined loss leverages strengths of both components:
+
+- **Dice Loss**: Directly optimises the evaluation metric (Dice coefficient)
+- **Cross-Entropy**: Provides stable pixel-wise classification gradients
+
+
+### Training Script
+
+```bash
+python train.py
+```
+
+**Outputs:**
+- `outputs/best_model.pth` - Best model checkpoint (highest validation Dice)
+- `outputs/checkpoint_latest.pth` - Latest checkpoint with full training state
+- `outputs/training_curves.png` - Loss and Dice score plots
+
+---
+
+## Evaluation
+
+### Metrics
+
+**Dice Coefficient** (primary metric):
+```
+Dice = (2 × |Prediction ∩ Ground Truth|) / (|Prediction| + |Ground Truth|)
+```
+
+Calculated per-class and averaged across all 6 classes for final score.
+
+### Running Evaluation
+
+```bash
+python predict.py
+```
+
+**Features:**
+- Loads best model from `outputs/best_model.pth`
+- Evaluates on test set
+- Reports mean, std, min, max Dice scores
+- Optionally saves prediction visualizations
+
 
 ## Results
 
+### Performance Metrics
+
+| Split | Dice Coefficient |
+|-------|------------------|
+| **Training** | (see training curves) |
+| **Validation** | (see training curves) |
+| **Test** | (run `predict.py` for results) |
+
+### Training Curves
+
+Training and validation loss/Dice curves are automatically saved to `outputs/training_curves.png` after training completes.
+
+### Sample Predictions
+
+Prediction visualizations can be generated by running the evaluation script with visualization enabled, saving comparison images to `outputs/predictions/`.
+
+---
+
+## Project Structure
+
+```
+COMP3710-Report/
+├── train.py                 # Training script
+├── predict.py              # Evaluation script
+├── modules.py              # Residual U-Net architecture
+├── dataset.py              # Dataset loader with augmentations
+├── utils_visualize.py      # Visualization utilities
+├── check_predictions.py    # Quick prediction checker
+├── README.md               # This file
+├── LICENSE                 # Project license
+└── outputs/                # Training outputs
+    ├── best_model.pth
+    └── training_curves.png
+
+```
+
+---
+
+## Requirements
+
+### Python Dependencies
+
+```
+torch>=1.9.0
+torchvision>=0.10.0
+numpy>=1.19.0
+nibabel>=3.2.0
+matplotlib>=3.3.0
+tqdm>=4.60.0
+scipy>=1.5.0
+```
+
+### Installation
+
+```bash
+pip install torch torchvision numpy nibabel matplotlib tqdm scipy
+```
+
+---
+
+## Usage
+
 ## Hardware + Runtime
+
+This project made use of UQ's Rangpur cluster, namely an a100 GPU. The following bash script was used to run it:
+```
+#!/bin/bash
+#SBATCH --partition=a100
+#SBATCH --gres=gpu:1
+#SBATCH --job-name=hipmri
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=8
+
+#SBATCH --output=task3.out
+#SBATCH --error=task3.err
+
+conda activate torch
+python train.py
+```
+
+### Runtime Estimates
+
+| Task | GPU Time | CPU Time |
+|------|----------|----------|
+| **Training (20 epochs)** | ~10-15 min | ~1-2 hours |
+| **Evaluation (test set)** | ~10-30 sec | ~1-2 min |
+| **Single prediction** | <1 sec | ~1 sec |
+
+
+### Device Selection
+
+The code automatically detects and uses CUDA if available:
+
+```python
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+```
+
+---
