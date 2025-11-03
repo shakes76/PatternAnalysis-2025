@@ -1,0 +1,43 @@
+1:
+When writing the residual block for my VQVAE, I read this paper to help me:
+https://medium.com/@neetu.sigger/a-comprehensive-guide-to-understanding-and-implementing-bottleneck-residual-blocks-6b420706f66b
+
+2:
+I watched this video to understand the general structure of how the codeBook
+and discrete behaviour of the vectors in it.
+https://www.youtube.com/watch?v=ZNRNddl9owI
+
+3:
+Used to know the general structure of VQVAE, and the appropriate /beta value to use 
+https://arxiv.org/pdf/1711.00937
+
+
+4:
+Used to reference what the type signature might look like of a vectorQuantiser
+https://colab.research.google.com/github/keras-team/keras-io/blob/master/examples/generative/ipynb/vq_vae.ipynb?utm_source=chatgpt.com
+
+
+5:
+Inspired by the type signature from this code base for the vectorQuantiser
+https://github.com/shakes76/PatternAnalysis-2024/pull/133/files#diff-ae5323d7b76e8ae717b053d5c11b6e16ad4c1cfb3e978c0403a6c6b795078b87
+
+6:
+Inspired by this in how to instantiate my codeBook.
+https://github.com/shakes76/PatternAnalysis-2024/pull/17/files#diff-d7dbfe0b395d1329b4c1a125b291b685251e75a2d59f214d82f425faeb4eed17
+
+7:
+Justifying the flattening at the start of the quantisation.
+https://github.com/zalandoresearch/pytorch-vq-vae/blob/master/vq-vae.ipynb
+
+8:
+Looking at the structure of the VQVAE model, that ties in everything together to run it 
+in a separate class.
+https://github.com/shakes76/PatternAnalysis-2024/pull/54/files#diff-d274b22575a94ddfbef2c22376203e436e2a25a44041532fc06a95aeaeabb7c7
+
+9:
+Used sorted(glob.glob(....)) for loading, when grabbing the subfolders to store as a sorted list
+https://github.com/shakes76/PatternAnalysis-2024/pull/60/files#diff-de408f0a3e34556cba7f2669d76a94b6ae567491a845aa109b67fa4981ef479d
+
+10:
+Used as a reference when writing the dataset.py file in reference to the CustomDataset(Dataset) class
+https://discuss.pytorch.org/t/how-to-load-all-the-nii-from-the-directory-without-augmentation-using-pytorch-dataloader/60938/4
