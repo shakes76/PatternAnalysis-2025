@@ -39,15 +39,29 @@ HipMRI_Study_open/
 └── semantic_labels_only/            # Original 3D NIfTI files
 ```
 
-### Preprocessing Pipeline
+### Preprocessing 
 
-1. Image Loading: NIfTI (.nii.gz) files loaded with `nibabel`
-2. Normalisation: Images standardised using z-score normalisation: `(x - mean) / std`
-3. One-Hot Encoding: Masks converted to 6-channel one-hot format `[B, 6, H, W]`
-4. Data Augmentation (training only):
+1. **Image Loading**: NIfTI (.nii.gz) files loaded with `nibabel`
+2. **Normalisation**: Images standardised using z-score normalisation: `(x - mean) / std` [1]
+3. **One-Hot Encoding**: Masks converted to 6-channel one-hot format `[B, 6, H, W]`
+4. **Data Augmentation** (training only) [2]:
    - Random horizontal/vertical flips (50% probability each)
-   - Random rotation of 15 degrees
+   - Random rotation of ±15 degrees
    - Geometric transforms applied consistently to image-mask pairs
+
+### Train/Validation/Test Split
+
+The dataset uses a predefined split provided by the HipMRI Study Open Dataset:
+- **Training set**: 11,460 images
+- **Validation set**: 660 images
+- **Test set**: 540 images
+
+**Justification**:
+- The dataset came pre-split, so no manual splitting was required
+- 90/5/5 split is standard for medical imaging datasets
+- Training set is large enough to learn robust features
+- Validation set (660 samples) is sufficient
+- Test set (540 samples) provides statistically meaningful evaluation
 
 
 ## Model Architecture
@@ -79,7 +93,7 @@ Output (6 channels, class logits)
 
 ### Residual Block Details
 
-Each `ResidualBlock` consists of:
+Each ResidualBlock consists of:
 ```
 Input
   ├─ Conv3x3 → BatchNorm → ReLU → Conv3x3 → BatchNorm → (+)
