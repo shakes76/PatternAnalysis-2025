@@ -3,9 +3,11 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 import numpy as np
+import os
+import matplotlib.pyplot as plt
 
 from modules import UNet
-from dataset import DataSegmenter2D, get_image_path_hip_mri
+from dataset import DataSegmenter, get_image_path
 
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 print(f'Predict Using device: {device}')
@@ -115,6 +117,97 @@ def evaluate_model(model_path, test_loader):
     return mean_dice
 
 
+def save_prediction_visualisations(model, test_loader, output_dir='./outputs/predictions', max_samples=10):
+    """
+    Save prediction visualizations comparing input, ground truth, and predictions.
+    
+    Args:
+        model: Trained model
+        test_loader: DataLoader for test set
+        output_dir: Directory to save visualization images
+        max_samples: Maximum number of samples to visualize
+    """
+    os.makedirs(output_dir, exist_ok=True)
+    
+    # Define colors for each class
+    class_colors = [
+        (0.0, 0.0, 0.0),      # class 0 - black (background)
+        (1.0, 0.0, 0.0),      # class 1 - red
+        (0.0, 1.0, 0.0),      # class 2 - green
+        (0.0, 0.0, 1.0),      # class 3 - blue
+        (1.0, 1.0, 0.0),      # class 4 - yellow
+        (1.0, 0.0, 1.0),      # class 5 - magenta
+    ]
+    
+    def colorize_mask(mask_idx):
+        """Convert class indices to RGB image."""
+        h, w = mask_idx.shape
+        rgb = np.zeros((h, w, 3), dtype=np.float32)
+        for c, color in enumerate(class_colors):
+            rgb[mask_idx == c] = color
+        return rgb
+    
+    model.eval()
+    sample_count = 0
+    
+    print(f"\nSaving visualizations to {output_dir}...")
+    
+    with torch.no_grad():
+        for batch_idx, (images, masks) in enumerate(test_loader):
+            if sample_count >= max_samples:
+                break
+                
+            images, masks = images.to(device), masks.to(device)
+            logits = model(images)
+            preds = torch.argmax(logits, dim=1)  # [B, H, W]
+            
+            # Process each image in batch
+            for i in range(images.shape[0]):
+                if sample_count >= max_samples:
+                    break
+                
+                # Get single sample
+                img = images[i, 0].cpu().numpy()  # [H, W]
+                gt_mask = torch.argmax(masks[i], dim=0).cpu().numpy()  # [H, W]
+                pred_mask = preds[i].cpu().numpy()  # [H, W]
+                
+                # Normalize image for display
+                if img.max() - img.min() > 1e-6:
+                    img_display = (img - img.min()) / (img.max() - img.min())
+                else:
+                    img_display = img
+                
+                # Colorize masks
+                gt_colored = colorize_mask(gt_mask)
+                pred_colored = colorize_mask(pred_mask)
+                
+                # Create figure
+                fig, axes = plt.subplots(1, 3, figsize=(12, 4))
+                
+                axes[0].imshow(img_display, cmap='gray')
+                axes[0].set_title('Input Image', fontsize=12, fontweight='bold')
+                axes[0].axis('off')
+                
+                axes[1].imshow(gt_colored)
+                axes[1].set_title('Ground Truth', fontsize=12, fontweight='bold')
+                axes[1].axis('off')
+                
+                axes[2].imshow(pred_colored)
+                axes[2].set_title('Prediction', fontsize=12, fontweight='bold')
+                axes[2].axis('off')
+                
+                plt.tight_layout()
+                
+                # Save figure
+                output_path = os.path.join(output_dir, f'prediction_{sample_count:03d}.png')
+                plt.savefig(output_path, dpi=150, bbox_inches='tight')
+                plt.close(fig)
+                
+                sample_count += 1
+    
+    print(f"✓ Saved {sample_count} visualization images to {output_dir}")
+
+
 def main():
     """Main execution function."""
     print("="*70)
@@ -122,14 +215,14 @@ def main():
     print("="*70)
     
     # Get file paths for test set
-    test_img_path = get_image_path_hip_mri('test', 'image')
-    test_mask_path = get_image_path_hip_mri('test', 'mask')
+    test_img_path = get_image_path('test', 'image')
+    test_mask_path = get_image_path('test', 'mask')
     
     print(f'Test images: {test_img_path}')
     print(f'Test masks: {test_mask_path}')
     
     # Create test dataset
-    test_dataset = DataSegmenter2D(test_img_path, test_mask_path, augment=False)
+    test_dataset = DataSegmenter(test_img_path, test_mask_path, augment=False)
     
     # Create test dataloader
     test_loader = DataLoader(
@@ -146,9 +239,30 @@ def main():
     
     # Evaluate the model
     model_path = './outputs/best_model.pth'
+    
+    # Load model for visualidation
+    print("="*70)
+    print("LOADING MODEL FOR VISUALIZATION")
+    print("="*70)
+    model = UNet(in_channels=1, out_channels=6)
+    checkpoint = torch.load(model_path, map_location=device)
+    
+    if isinstance(checkpoint, dict) and 'model_state_dict' in checkpoint:
+        model.load_state_dict(checkpoint['model_state_dict'])
+    else:
+        model.load_state_dict(checkpoint)
+    
+    model.to(device)
+    model.eval()
+    print("Model loaded successfully\n")
+    
+    save_prediction_visualisations(model, test_loader, output_dir='./outputs/predictions', max_samples=5)
+    
+    # Evaluate Dice scores
     mean_dice = evaluate_model(model_path, test_loader)
     
     print(f"\nFinal Test Dice Score: {mean_dice:.4f}")
+    print(f"Prediction images saved to: ./outputs/predictions/")
 
 
 if __name__ == '__main__':
