@@ -81,7 +81,7 @@ def load_data_2D(imageNames, normImage=False, categorical=False, dtype=np.float3
     else:
         return images
 
-class DataSegmenter2D(Dataset):
+class DataSegmenter(Dataset):
     """Custom PyTorch Dataset for 2D medical image segmentation with NIfTI files."""
 
     def __init__(self, image_path, mask_path, subset_size=None, start_index=0, augment=False):
@@ -191,7 +191,7 @@ class DataSegmenter2D(Dataset):
         return image, mask
 
 
-def get_image_path_hip_mri(dataset, type):
+def get_image_path(dataset, type):
     """
     Construct glob pattern for HipMRI Study dataset files.
     
@@ -200,7 +200,7 @@ def get_image_path_hip_mri(dataset, type):
         type: Either 'image' or 'mask' for respective file types
     
     Returns:
-        String glob pattern suitable for DataSegmenter2D initialization
+        String glob pattern suitable for DataSegmenter initialization
     
     """
     # Define base directory structure
@@ -227,8 +227,8 @@ def get_image_path_hip_mri(dataset, type):
 
 
 if __name__ == "__main__":
-    # Command-line interface for testing DataSegmenter2D
-    parser = argparse.ArgumentParser(description="Quick test / demo for DataSegmenter2D")
+    # Command-line interface for testing DataSegmenter
+    parser = argparse.ArgumentParser(description="Quick test / demo for DataSegmenter")
     parser.add_argument("--dataset", choices=("train", "validate", "test"), default="train",
                         help="Which HipMRI split to use")
     parser.add_argument("--subset", type=int, default=4, help="How many samples to load (for quick tests)")
@@ -238,14 +238,14 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     # Get file patterns for selected dataset split
-    img_pattern = get_image_path_hip_mri(args.dataset, "image")
-    mask_pattern = get_image_path_hip_mri(args.dataset, "mask")
+    img_pattern = get_image_path(args.dataset, "image")
+    mask_pattern = get_image_path(args.dataset, "mask")
 
     print("Image pattern:", img_pattern)
     print("Mask pattern:", mask_pattern)
 
     # Instantiate dataset
-    ds = DataSegmenter2D(
+    ds = DataSegmenter(
         img_pattern, 
         mask_pattern,
         subset_size=args.subset,
