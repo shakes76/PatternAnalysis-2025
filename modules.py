@@ -3,6 +3,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+# The following code is inspired by Unet Segmentation code demo on Blackboard
+# https://colab.research.google.com/drive/1VOsZSyRhyuHLmgoqGriQk01ub4bKNmZ1?usp=sharing
 
 class ResidualBlock(nn.Module):
     """Residual block with skip connection for U-Net."""

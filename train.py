@@ -5,7 +5,7 @@ import torch.optim as optim
 from pathlib import Path
 import matplotlib.pyplot as plt
 from modules import UNet
-from dataset import DataSegmenter2D, get_image_path_hip_mri
+from dataset import DataSegmenter, get_image_path
 from torch.utils.data import DataLoader
 
 
@@ -300,12 +300,12 @@ def main():
     print('='*70)
     
     # Get file paths for train, validation, and test sets
-    train_img_path = get_image_path_hip_mri('train', 'image')
-    train_mask_path = get_image_path_hip_mri('train', 'mask')
-    val_img_path = get_image_path_hip_mri('validate', 'image')
-    val_mask_path = get_image_path_hip_mri('validate', 'mask')
-    test_img_path = get_image_path_hip_mri('test', 'image')
-    test_mask_path = get_image_path_hip_mri('test', 'mask')
+    train_img_path = get_image_path('train', 'image')
+    train_mask_path = get_image_path('train', 'mask')
+    val_img_path = get_image_path('validate', 'image')
+    val_mask_path = get_image_path('validate', 'mask')
+    test_img_path = get_image_path('test', 'image')
+    test_mask_path = get_image_path('test', 'mask')
     
     print(f'Train images: {train_img_path}')
     print(f'Train masks: {train_mask_path}')
@@ -316,9 +316,9 @@ def main():
     print()
     
     # Create datasets
-    train_dataset = DataSegmenter2D(train_img_path, train_mask_path, augment=True)
-    val_dataset = DataSegmenter2D(val_img_path, val_mask_path, augment=False)
-    test_dataset = DataSegmenter2D(test_img_path, test_mask_path, augment=False)
+    train_dataset = DataSegmenter(train_img_path, train_mask_path, augment=True)
+    val_dataset = DataSegmenter(val_img_path, val_mask_path, augment=False)
+    test_dataset = DataSegmenter(test_img_path, test_mask_path, augment=False)
     
     # Create dataloaders
     train_loader = DataLoader(
