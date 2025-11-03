@@ -2,21 +2,21 @@
 
 ## Author
 
-**Marcus Baulch** (47445464)  
+Marcus Baulch (47445464)  
 COMP3710 - Pattern Recognition and Analysis
 The University of Queensland
 
 ## Overview
 
-This project implements an Improved U-Net for multi-class semantic segmentation of Prostate MRI images. The model segments anatomical structures in 2D MRI slices into 6 distinct classes, achieving robust performance through residual connections, batch normalisation, and a combined loss function.
+This project implements an Improved U-Net for multi-class semantic segmentation of Prostate MRI images. The model segments anatomical structures in 2D MRI slices into 6 distinct classes, achieving performance through residual connections, batch normalisation, and a combined loss function.
 
 ### Key Features
 
 - **Residual U-Net Architecture**: Enhanced U-Net with ResNet-style skip connections within encoder/decoder blocks
-- **Multi-Class Segmentation**: 6-class semantic segmentation (background + 5 anatomical structures)
-- **Combined Loss Function**: 60% Dice Loss + 40% Cross-Entropy for balanced optimization
+- **Multi-Class Segmentation**: 6-class semantic segmentation 
+- **Combined Loss Function**: 60% Dice Loss + 40% Cross-Entropy for balanced optimisation
 - **Data Augmentation**: Random flips and rotations during training
-- **Comprehensive Evaluation**: Dice coefficient metrics with visualization capabilities
+- **Comprehensive Evaluation**: Dice coefficient metrics with visualisation capabilities
 
 ---
 
@@ -24,7 +24,7 @@ This project implements an Improved U-Net for multi-class semantic segmentation 
 
 ### Hip MRI Study Dataset
 
-The project uses the HipMRI Study Open Dataset, which contains longitudinal MRI scans with semantic labels for anatomical structures.
+The project uses the HipMRI Study Open Dataset, which contains MRI scans with semantic labels for male pelvises. The data was retrieved from https://data.csiro.au/collection/csiro:51392v2?redirected=true (see reference at the end). 
 
 **Dataset Structure:**
 ```
@@ -42,7 +42,7 @@ HipMRI_Study_open/
 ### Preprocessing Pipeline
 
 1. Image Loading: NIfTI (.nii.gz) files loaded with `nibabel`
-2. Normalization: Images standardized using z-score normalization: `(x - mean) / std`
+2. Normalisation: Images standardised using z-score normalisation: `(x - mean) / std`
 3. One-Hot Encoding: Masks converted to 6-channel one-hot format `[B, 6, H, W]`
 4. Data Augmentation (training only):
    - Random horizontal/vertical flips (50% probability each)
@@ -54,7 +54,7 @@ HipMRI_Study_open/
 
 ### Residual U-Net
 
-The model improves upon standard U-Net with residual blocks and batch normalization:
+The model improves upon standard U-Net with residual blocks and batch normalisation:
 
 ```
 Input (1 channel, grayscale MRI)
@@ -82,8 +82,8 @@ Output (6 channels, class logits)
 Each `ResidualBlock` consists of:
 ```
 Input
-  ├─→ Conv3x3 → BatchNorm → ReLU → Conv3x3 → BatchNorm → (+)
-  └─→ [1x1 Conv if channels mismatch] ────────────────────→ ReLU → Output
+  ├─ Conv3x3 → BatchNorm → ReLU → Conv3x3 → BatchNorm → (+)
+  └─ [1x1 Conv if channels mismatch] ────────────────────→ ReLU → Output
 ```
 
 
@@ -116,14 +116,28 @@ python train.py
 
 **Outputs:**
 - `outputs/best_model.pth` - Best model checkpoint (highest validation Dice)
-- `outputs/checkpoint_latest.pth` - Latest checkpoint with full training state
+- `outputs/prediction_XXX.png/` - Predicted visualisations (saved PNGs)
+    
+### Output Visualisations
+
+![Prediction - slice 01](outputs/prediction_000.png)
+*Input | Ground truth | Model prediction*
+
+![Prediction - slice 02](outputs/prediction_001.png)
+
+
+![Prediction - slice 03](outputs/prediction_002.png)
+
 - `outputs/training_curves.png` - Loss and Dice score plots
+![Dice Loss Curves](outputs/training_curves.png)
 
 ---
 
 ## Evaluation
 
 ### Metrics
+
+This model was trained on only 5 epochs, as it reaches the minimum dice coefficient of 0.75 very quickly. 
 
 **Dice Coefficient** (primary metric):
 ```
@@ -142,28 +156,44 @@ python predict.py
 - Loads best model from `outputs/best_model.pth`
 - Evaluates on test set
 - Reports mean, std, min, max Dice scores
-- Optionally saves prediction visualizations
+- Saves prediction visualisations
 
 
 ## Results
 
 ### Performance Metrics
 
-| Split | Dice Coefficient |
-|-------|------------------|
-| **Training** | (see training curves) |
-| **Validation** | (see training curves) |
-| **Test** | (run `predict.py` for results) |
+The following is an output from predict.py:
+```
+======================================================================
+TRAINING COMPLETED
+======================================================================
+Best Validation Dice: 0.8654
+======================================================================
+
+======================================================================
+TEST SET EVALUATION
+======================================================================
+
+Test Loss: 0.2150
+Test Dice: 0.8777
+======================================================================
+
+Training curves saved to: outputs/training_curves.png
+FINAL SUMMARY
+======================================================================
+Best Validation Dice: 0.8654
+Test Set Dice:        0.8777
+Model saved to:       ./outputs/best_model.pth
+Plots saved to:       ./outputs/training_curves.png
+======================================================================
+```
+The model provided an average Dice coefficient of 0.877 per label (averaged over 6 classes), which exceeds the 0.75 dice coefficient requirement for this task.
 
 ### Training Curves
 
 Training and validation loss/Dice curves are automatically saved to `outputs/training_curves.png` after training completes.
 
-### Sample Predictions
-
-Prediction visualizations can be generated by running the evaluation script with visualization enabled, saving comparison images to `outputs/predictions/`.
-
----
 
 ## Project Structure
 
@@ -173,13 +203,14 @@ COMP3710-Report/
 ├── predict.py              # Evaluation script
 ├── modules.py              # Residual U-Net architecture
 ├── dataset.py              # Dataset loader with augmentations
-├── utils_visualize.py      # Visualization utilities
+├── utils_visualize.py      # Visualisation utilities
 ├── check_predictions.py    # Quick prediction checker
 ├── README.md               # This file
 ├── LICENSE                 # Project license
 └── outputs/                # Training outputs
     ├── best_model.pth
-    └── training_curves.png
+    ├── training_curves.png
+    └── prediction_XXX.png  #variable amount of prediction visualisations
 
 ```
 
@@ -246,3 +277,8 @@ device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 ```
 
 ---
+
+### References
+COMP3710 Teaching Team, 2025. Retrieved from https://colab.research.google.com/drive/1VOsZSyRhyuHLmgoqGriQk01ub4bKNmZ1?usp=sharing
+
+Dowling, J. & Greer, P. (2014). Labelled weekly MR images of the male pelvis. Retrieved from https://data.csiro.au/collection/csiro:51392v2?redirected=true
