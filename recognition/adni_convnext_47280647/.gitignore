@@ -1,0 +1,21 @@
+# python
+__pycache__/
+*.pyc
+.venv/
+.env
+.python-version
+
+# training artifacts
+results/
+checkpoints/
+*.pt
+*.pth
+
+# data (never commit datasets)
+data/
+datasets/
+ADNI/
+
+# logs and QOL stuff
+logs/
+COMP3710_Report_v1.64_Final.pdf
