@@ -27,6 +27,14 @@ class OASISDataset(Dataset):
     """Custom dataset for OASIS brain MRI slices and segmentation masks"""
 
     def __init__(self, img_dir, seg_dir, label_map, augment=False):
+        """
+        Dataset constructor
+
+        @param img_dir Directory to load input images from
+        @param seg_dir Directory to load segmentation masks from
+        @param label_map Dictionary to maps unique PNG values to class indices 
+        @param augment Whether or not to augment training data (default: faulse)
+        """
         self.img_dir = img_dir
         self.seg_dir = seg_dir
         self.label_map = label_map
@@ -71,3 +79,64 @@ class OASISDataset(Dataset):
                 seg = torch.flip(seg, dims=[1])
         
         return img, seg
+
+class ConvBlock(nn.Module):
+    """Double convolution block: Conv-BN-ReLU-Conv-BN-ReLU"""
+    
+    def __init__(self, in_channels, out_channels):
+        super(ConvBlock, self).__init__()
+        self.conv = nn.Sequential(
+            # First convolution layer
+            nn.Conv2d(in_channels, out_channels, kernel_size=3, padding=1, bias=False),
+            nn.BatchNorm2d(out_channels), # Normalise activations to stabilize training
+            nn.ReLU(inplace=True), # Nonlinearity for feature learning
+
+            # Second convolution layer
+            nn.Conv2d(out_channels, out_channels, kernel_size=3, padding=1, bias=False),
+            nn.BatchNorm2d(out_channels),
+            nn.ReLU(inplace=True)
+        )
+    
+    def forward(self, x):
+        return self.conv(x) # Apply sequential block to input tensor
+
+class AttentionBlock(nn.Module):
+    """Attention gate for focusing on relevant spatial regions in U-Net skip connections"""
+    
+    def __init__(self, F_g, F_l, F_int):
+        super(AttentionBlock, self).__init__()
+        self.W_g = nn.Sequential(
+            """
+            @param F_g Number of feature channels in the gating signal (from decoder)
+            @param F_l Number of feature channels in the skip connection (from encoder)
+            @param F_int Number of intermediate channels for computing attention
+            """
+            nn.Conv2d(F_g, F_int, kernel_size=1, stride=1, padding=0, bias=True),
+            nn.BatchNorm2d(F_int)
+        )
+        
+        # 1x1 convolution to project gating signal to intermediate feature space
+        self.W_x = nn.Sequential(
+            nn.Conv2d(F_l, F_int, kernel_size=1, stride=1, padding=0, bias=True),
+            nn.BatchNorm2d(F_int)
+        )
+        
+        # 1x1 convolution to project encoder features to same intermediate space
+        self.psi = nn.Sequential(
+            nn.Conv2d(F_int, 1, kernel_size=1, stride=1, padding=0, bias=True),
+            nn.BatchNorm2d(1),
+            nn.Sigmoid()
+        )
+        
+        self.relu = nn.ReLU(inplace=True) # Nonlinearity for combining features
+        
+    def forward(self, g, x):
+        g1 = self.W_g(g) # Transform decoder input (context)
+        x1 = self.W_x(x) # Transform encoder input (skip feature)
+
+        # Add projected tensors and apply ReLU
+        psi = self.relu(g1 + x1)
+        psi = self.psi(psi) # Apply spatial attention weights
+
+        # Apply attention mask to suppress irrelevant regions
+        return x * psi # Output tensor shape: (batch, 1, H, W)
