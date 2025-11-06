@@ -140,3 +140,86 @@ class AttentionBlock(nn.Module):
 
         # Apply attention mask to suppress irrelevant regions
         return x * psi # Output tensor shape: (batch, 1, H, W)
+
+class AttentionUNet(nn.Module):
+    """
+    Attention U-Net for semantic segmentation
+    Encoder-decoder with attention gates before skip connections
+    """
+    
+    def __init__(self, in_channels=1, num_classes=4, init_features=64):
+        super(AttentionUNet, self).__init__()
+        
+        features = init_features # Base number of feature maps
+        
+        # Encoder (downsampling path)
+        self.enc1 = ConvBlock(in_channels, features)
+        self.pool1 = nn.MaxPool2d(kernel_size=2, stride=2) # Downsample by 2x
+        
+        self.enc2 = ConvBlock(features, features * 2)
+        self.pool2 = nn.MaxPool2d(kernel_size=2, stride=2)
+        
+        self.enc3 = ConvBlock(features * 2, features * 4)
+        self.pool3 = nn.MaxPool2d(kernel_size=2, stride=2)
+        
+        self.enc4 = ConvBlock(features * 4, features * 8)
+        self.pool4 = nn.MaxPool2d(kernel_size=2, stride=2)
+        
+        # Bottleneck
+        self.bottleneck = ConvBlock(features * 8, features * 16) # Deepest feature extraction
+        
+        # Decoder (upsampling path) with Attention Gates
+        # At each stage, upsample -> apply attention on encoder feature -> concatenate -> refine
+        self.upconv4 = nn.ConvTranspose2d(features * 16, features * 8, kernel_size=2, stride=2)
+        self.att4 = AttentionBlock(F_g=features * 8, F_l=features * 8, F_int=features * 4)
+        self.dec4 = ConvBlock(features * 16, features * 8)
+        
+        self.upconv3 = nn.ConvTranspose2d(features * 8, features * 4, kernel_size=2, stride=2)
+        self.att3 = AttentionBlock(F_g=features * 4, F_l=features * 4, F_int=features * 2)
+        self.dec3 = ConvBlock(features * 8, features * 4)
+        
+        self.upconv2 = nn.ConvTranspose2d(features * 4, features * 2, kernel_size=2, stride=2)
+        self.att2 = AttentionBlock(F_g=features * 2, F_l=features * 2, F_int=features)
+        self.dec2 = ConvBlock(features * 4, features * 2)
+        
+        self.upconv1 = nn.ConvTranspose2d(features * 2, features, kernel_size=2, stride=2)
+        self.att1 = AttentionBlock(F_g=features, F_l=features, F_int=features // 2)
+        self.dec1 = ConvBlock(features * 2, features)
+        
+        # Output layer, 1x1 conv for per-pixel class scores
+        self.out = nn.Conv2d(features, num_classes, kernel_size=1)
+        
+    def forward(self, x):
+        # Encoder
+        enc1 = self.enc1(x)
+        enc2 = self.enc2(self.pool1(enc1))
+        enc3 = self.enc3(self.pool2(enc2))
+        enc4 = self.enc4(self.pool3(enc3))
+        
+        # Bottleneck
+        bottleneck = self.bottleneck(self.pool4(enc4))
+        
+        # Decoder with Attention Gates
+        # At each stage, upsample bottleneck -> apply attention on encoder feature
+        # -> concatenate filtered encoder feature with decoder -> refine combined features
+        dec4 = self.upconv4(bottleneck)
+        enc4_att = self.att4(g=dec4, x=enc4)
+        dec4 = torch.cat((enc4_att, dec4), dim=1)
+        dec4 = self.dec4(dec4)
+        
+        dec3 = self.upconv3(dec4)
+        enc3_att = self.att3(g=dec3, x=enc3)
+        dec3 = torch.cat((enc3_att, dec3), dim=1)
+        dec3 = self.dec3(dec3)
+        
+        dec2 = self.upconv2(dec3)
+        enc2_att = self.att2(g=dec2, x=enc2)
+        dec2 = torch.cat((enc2_att, dec2), dim=1)
+        dec2 = self.dec2(dec2)
+        
+        dec1 = self.upconv1(dec2)
+        enc1_att = self.att1(g=dec1, x=enc1)
+        dec1 = torch.cat((enc1_att, dec1), dim=1)
+        dec1 = self.dec1(dec1)
+        
+        return self.out(dec1) # per-pixel class predictions
