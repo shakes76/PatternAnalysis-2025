@@ -390,7 +390,52 @@ def main():
     criterion = CombinedLoss()
     optimizer = torch.optim.AdamW(model.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='max', factor=0.5, patience=10)
+
+    # Training loop
+    best_dice = 0.0
+    patience_counter = 0
     
+    start_time = time.time()
+    
+    for epoch in range(NUM_EPOCHS):
+        train_loss = train_epoch(model, train_loader, criterion, optimizer, device)
+        val_loss, val_dice, val_dice_per_class = validate(model, val_loader, criterion, device)
+
+        print(f"Epoch {epoch+1}: Train Loss={train_loss:.4f}, Val Loss={val_loss:.4f}, Val Dice={val_dice:.4f}")
+
+        scheduler.step(val_dice)
+
+        if val_dice > best_dice:
+            best_dice = val_dice
+            torch.save({'model_state_dict': model.state_dict(), 'best_dice': best_dice}, 'best_attention_unet.pth')
+            print(f"Saved (Dice: {best_dice:.4f})")
+            patience_counter = 0
+        else:
+            patience_counter += 1
+
+        if patience_counter >= 30:
+            print(f"Early stopping at epoch {epoch+1}")
+            break
+
+    elapsed = time.time() - start_time
+    print(f"Training done in {(time.time()-start_time)/60:.2f} min. Best Dice: {best_dice:.4f}")
+
+    # Test evaluation
+    print("\nTesting...")
+    checkpoint = torch.load('best_attention_unet.pth', weights_only=False)
+    model.load_state_dict(checkpoint['model_state_dict'])
+
+    test_loss, test_dice, test_dice_per_class = validate(model, test_loader, criterion, device)
+
+    class_names = ['Background', 'CSF', 'Gray Matter', 'White Matter']
+    print(f"\nTest Loss: {test_loss:.4f}, Test Dice: {test_dice:.4f}")
+    for i, (name, dice) in enumerate(zip(class_names, test_dice_per_class)):
+        print(f"  {name}: {dice:.4f}")
+
+    min_dice = min(test_dice_per_class[1:])
+    print(
+        f"\nMin Dice (no bg): {min_dice:.4f} {'Dice threshold of 0.9 met' if min_dice >= 0.9 else 'Dice threshold of 0.9 not met'}"
+    )
 
 if __name__ == '__main__':
     main()
