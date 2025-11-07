@@ -260,3 +260,52 @@ class CombinedLoss(nn.Module):
 
         # Combine and return losses
         return ce + dice
+
+def dice_coefficient(pred, target, num_classes):
+    """Calculate Dice coefficient per class for evaluation"""
+    dice_scores = [] # Dice scores for each class
+
+    # Convert model predictions to discrete class labels (argmax over channels)
+    pred = torch.argmax(pred, dim=1)
+    
+    for cls in range(num_classes):
+        # Compute binary masks for current class
+        pred_cls = (pred == cls).float() # prediction == class ? 1 : 0
+        target_cls = (target == cls).float() # target == class ? 1 : 0
+
+        # Compute intersection and union for Dice
+        intersection = (pred_cls * target_cls).sum()
+        union = pred_cls.sum() + target_cls.sum()
+
+        # Handle edge cases where union is 0
+        if union == 0:
+            dice = 1.0 if intersection == 0 else 0.0
+        else:
+            dice = (2.0 * intersection) / union
+        
+        dice_scores.append(dice.item()) # Convert tensor to float and store
+    
+    return dice_scores
+
+def train_epoch(model, loader, criterion, optimizer, device):
+    """Train for one epoch"""
+    model.train()
+    total_loss = 0 # Track batch losses
+    
+    for images, masks in tqdm(loader, desc="Training", leave=False):
+        # Move input and target images to device
+        images = images.to(device)
+        masks = masks.to(device)
+
+        # Reset gradients and perform forward pass
+        optimizer.zero_grad()
+        outputs = model(images)
+        loss = criterion(outputs, masks) # Compute loss
+
+        # Perform backward pass and update model params
+        loss.backward()
+        optimizer.step()
+        
+        total_loss += loss.item() # Accumulate loss for reporting
+    
+    return total_loss / len(loader) # Average loss over all batches
