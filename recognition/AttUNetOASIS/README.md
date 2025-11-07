@@ -10,3 +10,12 @@ The network is trained using a combined Dice and Cross-Entropy loss function, wh
 
 ![Attention U‑Net architecture](https://www.researchgate.net/publication/347344899/figure/fig6/AS:971357475069952@1608601077414/The-architecture-of-Attention-U‑Net‑Attention‑gate‑selects‑features‑by‑using‑the.png)
 *Figure 1: Attention U-Net architecture. Source: Hwang et al., 2020. Licensed under CC BY-NC 4.0.*
+
+## Dependencies
+Python 3.10.19 was used for this implementation. Packages used and their versions listed below:
+| Packages          | Version  |
+| :-------          | :------: |
+| torch+cu118       | 2.7.1    |
+| pillow            | 12.0.0   |
+
+Results are highly reproducible for homogenous data, i.e. MRI scans with unique pixel values for brain regions.
