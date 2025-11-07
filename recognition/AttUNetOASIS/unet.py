@@ -309,3 +309,25 @@ def train_epoch(model, loader, criterion, optimizer, device):
         total_loss += loss.item() # Accumulate loss for reporting
     
     return total_loss / len(loader) # Average loss over all batches
+    
+def main():
+    # Create datasets
+    train_dataset = OASISDataset(TRAIN_IMG_DIR, TRAIN_SEG_DIR, augment=True)
+    val_dataset = OASISDataset(VAL_IMG_DIR, VAL_SEG_DIR, augment=False)
+    test_dataset = OASISDataset(TEST_IMG_DIR, TEST_SEG_DIR, augment=False)
+    
+    train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True, num_workers=1, pin_memory=True)
+    val_loader = DataLoader(val_dataset, batch_size=BATCH_SIZE, shuffle=False, num_workers=1, pin_memory=True)
+    test_loader = DataLoader(test_dataset, batch_size=BATCH_SIZE, shuffle=False, num_workers=1, pin_memory=True)
+
+    # Print number of samples loaded
+    print(f"Train: {len(train_dataset)} samples")
+    print(f"Val: {len(val_dataset)} samples")
+    print(f"Test: {len(test_dataset)} samples")
+    
+    # Create model
+    model = AttentionUNet(in_channels=1, num_classes=NUM_CLASSES, init_features=64)
+    model = model.to(device)
+
+if __name__ == '__main__':
+    main()
