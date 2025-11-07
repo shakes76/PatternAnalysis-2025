@@ -23,6 +23,14 @@ TEST_SEG_DIR = f'{DATA_ROOT}/keras_png_slices_seg_test'
 # Expect 4 unique PNG values -> classes from OASIS dataset.
 LABEL_MAP = None
 
+# Hyperparameters
+NUM_CLASSES = 4 # Number of unique pixel values -> brain tissue classes in MRI slices
+NUM_EPOCHS = 5 # Small for testing
+LEARNING_RATE = 1.0e-4 # Standard for AdamW in segmentation tasks
+BATCH_SIZE = 32 # Rangpur uses A100
+IMG_SIZE = None # Extracted from data at runtime
+WEIGHT_DECAY = 1.0e-5 # Standard for AdamW
+
 class OASISDataset(Dataset):
     """Custom dataset for OASIS brain MRI slices and segmentation masks"""
 
