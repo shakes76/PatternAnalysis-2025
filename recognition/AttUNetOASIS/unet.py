@@ -24,12 +24,24 @@ TEST_SEG_DIR = f'{DATA_ROOT}/keras_png_slices_seg_test'
 LABEL_MAP = None
 
 # Hyperparameters
-NUM_CLASSES = 4 # Number of unique pixel values -> brain tissue classes in MRI slices
+NUM_CLASSES = None # Number of unique pixel values -> brain tissue classes in MRI slices
 NUM_EPOCHS = 5 # Small for testing
 LEARNING_RATE = 1.0e-4 # Standard for AdamW in segmentation tasks
 BATCH_SIZE = 32 # Rangpur uses A100
 IMG_SIZE = None # Extracted from data at runtime
 WEIGHT_DECAY = 1.0e-5 # Standard for AdamW
+
+def detect_label_mapping(seg_dir):
+    """Auto-detect label values, number of classes, and image size from first segmentation mask"""
+    seg_file = sorted([f for f in os.listdir(seg_dir) if f.endswith('.png')])[0]
+    seg = np.array(Image.open(os.path.join(seg_dir, seg_file)))
+    
+    unique_values = sorted(np.unique(seg).tolist())
+    label_map = {val: idx for idx, val in enumerate(unique_values)}
+    num_classes = len(unique_values)
+    img_size = seg.shape[0]
+
+    return label_map, num_classes, img_size
 
 class OASISDataset(Dataset):
     """Custom dataset for OASIS brain MRI slices and segmentation masks"""
@@ -319,6 +331,11 @@ def train_epoch(model, loader, criterion, optimizer, device):
     return total_loss / len(loader) # Average loss over all batches
     
 def main():
+    global LABEL_MAP, NUM_CLASSES, IMG_SIZE
+
+    # Auto-detect label mapping, number of classes, and image size
+    LABEL_MAP, NUM_CLASSES, IMG_SIZE = detect_label_mapping(TRAIN_SEG_DIR)
+    
     # Create datasets
     train_dataset = OASISDataset(TRAIN_IMG_DIR, TRAIN_SEG_DIR, augment=True)
     val_dataset = OASISDataset(VAL_IMG_DIR, VAL_SEG_DIR, augment=False)
