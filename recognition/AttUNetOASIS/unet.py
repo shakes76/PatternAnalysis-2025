@@ -329,6 +329,38 @@ def train_epoch(model, loader, criterion, optimizer, device):
         total_loss += loss.item() # Accumulate loss for reporting
     
     return total_loss / len(loader) # Average loss over all batches
+
+def validate(model, loader, criterion, device, epoch, phase="Validation"):
+    """Validate on validation/test set"""
+    model.eval()
+    total_loss = 0
+    dice_per_class = [[] for _ in range(NUM_CLASSES)]
+    num_batches = len(loader)
+    
+    with torch.no_grad():
+        for i, (images, masks) in enumerate(loader):
+            images = images.to(device)
+            masks = masks.to(device)
+            
+            outputs = model(images)
+            loss = criterion(outputs, masks)
+            total_loss += loss.item()
+            
+            # Calculate Dice per class
+            dice_scores = dice_coefficient(outputs, masks, NUM_CLASSES)
+            for cls in range(NUM_CLASSES):
+                dice_per_class[cls].append(dice_scores[cls])
+            
+            # Print progress every 20% of validation
+            if (i + 1) % max(1, num_batches // 5) == 0:
+                progress = (i + 1) / num_batches
+                print(f"  Epoch {epoch} - {phase}: {progress:.1%} ({i+1}/{num_batches})")
+    
+    avg_loss = total_loss / len(loader)
+    avg_dice_per_class = [np.mean(scores) for scores in dice_per_class]
+    avg_dice = np.mean(avg_dice_per_class)
+    
+    return avg_loss, avg_dice, avg_dice_per_class
     
 def main():
     global LABEL_MAP, NUM_CLASSES, IMG_SIZE
@@ -353,6 +385,12 @@ def main():
     # Create model
     model = AttentionUNet(in_channels=1, num_classes=NUM_CLASSES, init_features=64)
     model = model.to(device)
+
+    # Loss and optimizer
+    criterion = CombinedLoss()
+    optimizer = torch.optim.AdamW(model.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY)
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='max', factor=0.5, patience=10)
+    
 
 if __name__ == '__main__':
     main()
