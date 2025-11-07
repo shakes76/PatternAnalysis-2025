@@ -222,4 +222,41 @@ class AttentionUNet(nn.Module):
         dec1 = torch.cat((enc1_att, dec1), dim=1)
         dec1 = self.dec1(dec1)
         
-        return self.out(dec1) # per-pixel class predictions
+        return self.out(dec1) # Per-pixel class predictions
+
+class DiceLoss(nn.Module):
+    """Dice loss for segmentation"""
+    
+    def __init__(self, smooth=1.0):
+        super(DiceLoss, self).__init__()
+        self.smooth = smooth # Small constant to avoid division by zero
+    
+    def forward(self, pred, target):
+        # Apply softmax and convert target labels to one-hot encoding
+        pred = F.softmax(pred, dim=1)
+        target_one_hot = F.one_hot(target, num_classes=NUM_CLASSES).permute(0, 3, 1, 2).float()
+
+        # Compute per-class intersection over spatial dimensions
+        intersection = (pred * target_one_hot).sum(dim=(2, 3))
+        union = pred.sum(dim=(2, 3)) + target_one_hot.sum(dim=(2, 3)) # Compute per-class union
+
+        # Compute Dice coefficient per class and add smoothing
+        dice = (2.0 * intersection + self.smooth) / (union + self.smooth)
+        return 1.0 - dice.mean()
+
+
+class CombinedLoss(nn.Module):
+    """Combined Cross-Entropy + Dice loss"""
+    
+    def __init__(self, weight=None):
+        super(CombinedLoss, self).__init__()
+        self.ce_loss = nn.CrossEntropyLoss(weight=weight) # Standard CE loss
+        self.dice_loss = DiceLoss() # Dice loss for overlap
+    
+    def forward(self, pred, target):
+        # Compute cross-entropy and Dice losses
+        ce = self.ce_loss(pred, target) 
+        dice = self.dice_loss(pred, target)
+
+        # Combine and return losses
+        return ce + dice
