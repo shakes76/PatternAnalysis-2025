@@ -1,0 +1,14 @@
+#!/bin/bash
+#SBATCH --time=00:20:00
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=1
+#SBATCH --gres=gpu:1
+#SBATCH --job-name=unet
+#SBATCH -o unet.out
+
+module load cuda/11.4
+
+source ~/miniconda3/etc/profile.d/conda.sh
+conda activate unet
+
+python unet.py
