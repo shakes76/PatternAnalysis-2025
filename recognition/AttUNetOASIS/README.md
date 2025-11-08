@@ -22,3 +22,5 @@ Results are highly reproducible for homogenous data, i.e. MRI scans with unique 
 
 ## Training data
 The training process involved using preprocessed slices from 3D OASIS MRI volumes, which served as training targets and were used to measure the loss from the original input.
+
+**SID** 48915768
