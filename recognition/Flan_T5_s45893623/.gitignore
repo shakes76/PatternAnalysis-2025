@@ -1,0 +1,10 @@
+# Byte-compiled / cached files
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.py.class
+# Generated folders, checkpoints and logs
+runs/
+eval/
+archive/

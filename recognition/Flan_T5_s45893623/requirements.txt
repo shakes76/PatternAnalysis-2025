@@ -1,0 +1,12 @@
+torch==2.9.0
+transformers==4.57.1
+datasets==4.4.1
+evaluate==0.4.6
+peft==0.17.1
+sentencepiece==0.2.1
+numpy==2.3.3
+matplotlib==3.10.7
+tqdm==4.67.1
+absl-py==2.3.1
+nltk==3.9.2
+rouge_score==0.1.2
