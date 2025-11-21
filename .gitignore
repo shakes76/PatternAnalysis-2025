@@ -1,0 +1,14 @@
+n/n# Backup files
+*.bak*
+
+# Local env
+.venv/
+
+#backups
+*.bak*
+*.bak.*
+
+# Slurm logs
+slurm_*.out
+\n*.bak*\n
+
