@@ -1,0 +1,44 @@
+# === Python cache and environment ===
+__pycache__/
+*.py[cod]
+*.pyo
+*.so
+*.egg
+*.egg-info/
+.env
+.venv
+venv/
+env/
+*.log
+
+# === Model checkpoints ===
+*.pt
+*.pth
+*.ckpt
+!runs_ep24_p5k_r18_d512/best.pt
+
+# === Dataset files ===
+*.csv
+*.npy
+*.zip
+*.tar
+*.gz
+*.nii
+*.nii.gz
+!ISIC_2020_Training_GroundTruth.csv
+
+# === Jupyter / notebooks / IDE ===
+.ipynb_checkpoints/
+.idea/
+.vscode/
+*.iml
+
+# === Temporary files ===
+.DS_Store
+Thumbs.db
+*.tmp
+*.bak
+*.swp
+
+# === Local training dataset ===
+train/
