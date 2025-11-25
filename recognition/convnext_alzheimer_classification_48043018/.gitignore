@@ -1,0 +1,7 @@
+ADNI/
+.DS_Store
+.github/
+model.pth
+models/
+report.pdf
+__pycache__/
