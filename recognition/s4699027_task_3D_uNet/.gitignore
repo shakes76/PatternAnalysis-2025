@@ -1,0 +1,6 @@
+# Ignore dataset
+data/
+models/
+visualisation/
+wandb/
+__pycache__/
